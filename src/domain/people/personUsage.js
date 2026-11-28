@@ -42,11 +42,12 @@ export function formatDuration(totalSeconds) {
   return "menos de 1 min";
 }
 
+// A duração é sempre derivada dos timestamps confirmados pelo servidor; nenhuma
+// sessão guarda `durationSeconds`. Sessão ativa não soma tempo ao histórico.
 export function closedDurationSeconds(session) {
   if (!session || session.status !== "closed") return 0;
-  if (Number.isFinite(session.durationSeconds)) return Math.max(0, Math.floor(session.durationSeconds));
-  const endedAt = Number.isFinite(session.endedAt) ? session.endedAt : session.startedAt;
-  return sessionDurationSeconds(session.startedAt, endedAt);
+  if (!Number.isFinite(session.startedAt) || !Number.isFinite(session.endedAt)) return 0;
+  return sessionDurationSeconds(session.startedAt, session.endedAt);
 }
 
 export function totalDurationSeconds(sessions) {
@@ -63,8 +64,10 @@ export function personSessions(personId, sessions) {
   );
 }
 
-// Resumo montado a partir dos agregados persistidos em people/{id}. É usado na
-// listagem de Registros, que não carrega o histórico completo de cada pessoa.
+// Resumo montado a partir da projeção de último acesso em people/{id}. É usado na
+// listagem de Registros, que não carrega o histórico de cada pessoa. Não existem
+// agregados persistidos de duração: os totais vêm do histórico completo, na página
+// de detalhes.
 export function summarizePersonRecord(person) {
   const startedAt = Number.isFinite(person.lastAccessAt) ? person.lastAccessAt : null;
   return {
@@ -78,8 +81,8 @@ export function summarizePersonRecord(person) {
         pcNumber: person.lastPcNumber ?? null,
         startedAt,
       },
-    accessCount: Number.isInteger(person.accessCount) ? person.accessCount : 0,
-    totalSeconds: Number.isInteger(person.totalSeconds) ? person.totalSeconds : 0,
+    accessCount: null,
+    totalSeconds: null,
   };
 }
 

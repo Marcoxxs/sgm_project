@@ -103,10 +103,10 @@ service cloud.firestore {
       );
     }
 
-    function personIdentifierOf(person) {
-      return person.get('type', null) == 'student'
-        ? person.get('registration', null)
-        : person.get('visitorCode', null);
+    function personIdentifierOf(personData) {
+      return personData.get('type', null) == 'student'
+        ? personData.get('registration', null)
+        : personData.get('visitorCode', null);
     }
 
     // Código VIS derivado do valor do contador sem parse de inteiro no documento.
@@ -133,21 +133,21 @@ service cloud.firestore {
       return token is string && token.matches('^[A-Za-z0-9_-]{8,64}$');
     }
 
-    function personNameOf(person) {
-      return person.get('name', null);
+    function personNameOf(personData) {
+      return personData.get('name', null);
     }
 
     // O snapshot acadêmico da sessão precisa reproduzir exatamente o cadastro no
     // momento do início, incluindo tipo, identificador, curso, período e turno.
-    function academicSnapshotValid(data, person) {
+    function academicSnapshotValid(data, personData) {
       return data.personAcademicSnapshot is map
         && data.personAcademicSnapshot.keys().hasOnly(['type', 'course', 'academicPeriod', 'courseShift'])
-        && data.personAcademicSnapshot.get('type', null) == person.get('type', null)
-        && data.personAcademicSnapshot.get('course', null) == person.get('course', null)
-        && data.personAcademicSnapshot.get('academicPeriod', null) == person.get('academicPeriod', null)
-        && data.personAcademicSnapshot.get('courseShift', null) == person.get('courseShift', null)
+        && data.personAcademicSnapshot.get('type', null) == personData.get('type', null)
+        && data.personAcademicSnapshot.get('course', null) == personData.get('course', null)
+        && data.personAcademicSnapshot.get('academicPeriod', null) == personData.get('academicPeriod', null)
+        && data.personAcademicSnapshot.get('courseShift', null) == personData.get('courseShift', null)
         && (
-          person.get('type', null) == 'student'
+          personData.get('type', null) == 'student'
             ? data.personAcademicSnapshot.course in courseIds()
               && data.personAcademicSnapshot.academicPeriod is int
               && data.personAcademicSnapshot.academicPeriod >= 1
@@ -237,7 +237,7 @@ service cloud.firestore {
           (
             request.resource.data.lastSessionId is string
             && request.resource.data.lastSessionId != resource.data.get('lastSessionId', null)
-            && !existsBefore(sessionPath(request.resource.data.lastSessionId))
+            && !exists(sessionPath(request.resource.data.lastSessionId))
             && existsAfter(sessionPath(request.resource.data.lastSessionId))
             && getAfter(sessionPath(request.resource.data.lastSessionId)).data.status == 'active'
             && getAfter(sessionPath(request.resource.data.lastSessionId)).data.personId == personId
@@ -331,7 +331,7 @@ service cloud.firestore {
     // ---------------------------------------------------------------------
     function sessionStartedByComputer(computerId) {
       return request.resource.data.activeSessionId is string
-        && !existsBefore(sessionPath(request.resource.data.activeSessionId))
+        && !exists(sessionPath(request.resource.data.activeSessionId))
         && existsAfter(sessionPath(request.resource.data.activeSessionId))
         && getAfter(sessionPath(request.resource.data.activeSessionId)).data.status == 'active'
         && getAfter(sessionPath(request.resource.data.activeSessionId)).data.computerId == computerId
@@ -383,7 +383,7 @@ service cloud.firestore {
             && request.resource.data.status == 'available'
             && request.resource.data.activeSessionId == null
             && request.resource.data.get('lastMaintenanceEventId', null) == resource.data.get('lastMaintenanceEventId', null)
-            && getBefore(sessionPath(resource.data.activeSessionId)).data.status == 'active'
+            && get(sessionPath(resource.data.activeSessionId)).data.status == 'active'
             && existsAfter(sessionPath(resource.data.activeSessionId))
             && getAfter(sessionPath(resource.data.activeSessionId)).data.status == 'closed'
             && getAfter(sessionPath(resource.data.activeSessionId)).data.endedAt == request.time
@@ -412,6 +412,18 @@ service cloud.firestore {
     // ---------------------------------------------------------------------
     // sessions: início e encerramento atômicos; histórico imutável.
     // ---------------------------------------------------------------------
+    function sessionMatchesPerson(session, sessionId) {
+      let person = getAfter(peoplePath(session.personId)).data;
+      return person.active == true
+        && session.personName == personNameOf(person)
+        && session.personIdentifier == personIdentifierOf(person)
+        && academicSnapshotValid(session, person)
+        && person.get('lastSessionId', null) == sessionId
+        && person.get('lastAccessAt', null) == session.startedAt
+        && person.get('lastLabId', null) == session.labId
+        && person.get('lastPcNumber', null) == session.pcNumber;
+    }
+
     match /sessions/{sessionId} {
       allow read: if isActiveMonitor();
       allow delete: if false;
@@ -431,10 +443,7 @@ service cloud.firestore {
         && request.resource.data.updatedAt == request.time
         && request.resource.data.personId is string
         && existsAfter(peoplePath(request.resource.data.personId))
-        && getAfter(peoplePath(request.resource.data.personId)).data.active == true
-        && request.resource.data.personName == personNameOf(getAfter(peoplePath(request.resource.data.personId)))
-        && request.resource.data.personIdentifier == personIdentifierOf(getAfter(peoplePath(request.resource.data.personId)))
-        && academicSnapshotValid(request.resource.data, getAfter(peoplePath(request.resource.data.personId)))
+        && sessionMatchesPerson(request.resource.data, sessionId)
         && existsAfter(computerPath(request.resource.data.computerId))
         && getAfter(computerPath(request.resource.data.computerId)).data.labId == request.resource.data.labId
         && getAfter(computerPath(request.resource.data.computerId)).data.pcNumber == request.resource.data.pcNumber
@@ -467,7 +476,7 @@ service cloud.firestore {
         && request.resource.data.endedBy == request.auth.uid
         && request.resource.data.updatedAt == request.time
         && existsAfter(computerPath(request.resource.data.computerId))
-        && getBefore(computerPath(request.resource.data.computerId)).data.activeSessionId == sessionId
+        && get(computerPath(request.resource.data.computerId)).data.activeSessionId == sessionId
         && getAfter(computerPath(request.resource.data.computerId)).data.status == 'available'
         && getAfter(computerPath(request.resource.data.computerId)).data.activeSessionId == null
         && !existsAfter(activePersonPath(request.resource.data.personId));
@@ -521,13 +530,13 @@ service cloud.firestore {
         && getAfter(computerPath(request.resource.data.computerId)).data.labId == request.resource.data.labId
         && getAfter(computerPath(request.resource.data.computerId)).data.pcNumber == request.resource.data.pcNumber
         && getAfter(computerPath(request.resource.data.computerId)).data.activeSessionId == null
-        && getBefore(computerPath(request.resource.data.computerId)).data.status
+        && get(computerPath(request.resource.data.computerId)).data.status
           != getAfter(computerPath(request.resource.data.computerId)).data.status
         && (
           request.resource.data.action == 'entered'
-            ? getBefore(computerPath(request.resource.data.computerId)).data.status == 'available'
+            ? get(computerPath(request.resource.data.computerId)).data.status == 'available'
               && getAfter(computerPath(request.resource.data.computerId)).data.status == 'maintenance'
-            : getBefore(computerPath(request.resource.data.computerId)).data.status == 'maintenance'
+            : get(computerPath(request.resource.data.computerId)).data.status == 'maintenance'
               && getAfter(computerPath(request.resource.data.computerId)).data.status == 'available'
         );
     }

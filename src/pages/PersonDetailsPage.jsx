@@ -136,6 +136,9 @@ export default function PersonDetailsPage({ repository }) {
   const student = person.type === "student";
   const history = usage?.history ?? [];
   const pageHistory = history.slice(page * rowsPerPage, page * rowsPerPage + rowsPerPage);
+  const durationLimitExceeded = usage?.totalsStatus === "limit-exceeded";
+  const hasMoreHistory = repository.hasMorePersonHistory?.(personId) ?? false;
+  const loadingMoreHistory = repository.isLoadingPersonHistory?.(personId) ?? false;
 
   function startEditing() {
     setDraft(draftFrom(person));
@@ -301,16 +304,26 @@ export default function PersonDetailsPage({ repository }) {
           ))}
 
           <Divider />
+          {usage?.totalsError && <Alert severity="error">{usage.totalsError}</Alert>}
           <Stack direction={{ xs: "column", sm: "row" }} spacing={{ xs: 1.5, sm: 5 }}>
             <Box>
               <Typography variant="body2" color="text.secondary">Total de acessos</Typography>
-              <Typography variant="h2">{usage.accessCount}</Typography>
+              <Typography variant="h2">{usage?.accessCount ?? "…"}</Typography>
             </Box>
             <Box>
               <Typography variant="body2" color="text.secondary">Tempo total acumulado</Typography>
-              <Typography variant="h2">{formatDuration(usage.totalSeconds)}</Typography>
+              <Typography variant="h2">
+                {usage?.totalSeconds != null
+                  ? formatDuration(usage.totalSeconds)
+                  : durationLimitExceeded ? "Indisponível" : "…"}
+              </Typography>
             </Box>
           </Stack>
+          <Typography variant="body2" color="text.secondary">
+            {durationLimitExceeded
+              ? "O histórico ultrapassa o limite de 15.000 sessões para o cálculo do tempo acumulado."
+              : "Totais calculados sobre todo o histórico, não apenas sobre a página exibida."}
+          </Typography>
 
           {failure && <Alert severity="error">{failure}</Alert>}
           {editing && (
@@ -373,8 +386,23 @@ export default function PersonDetailsPage({ repository }) {
                 }}
                 rowsPerPageOptions={[10, 25, 50]}
                 labelRowsPerPage="Linhas por página"
-                labelDisplayedRows={({ from, to, count }) => `${from}–${to} de ${count}`}
+                labelDisplayedRows={({ from, to, count }) => `${from}–${to} de ${count} carregadas`}
               />
+              <Stack direction={{ xs: "column", sm: "row" }} spacing={1} justifyContent="flex-end" alignItems={{ xs: "stretch", sm: "center" }}>
+                {hasMoreHistory ? (
+                  <Button
+                    variant="outlined"
+                    disabled={loadingMoreHistory}
+                    onClick={() => repository.loadMorePersonHistory(personId)}
+                  >
+                    {loadingMoreHistory ? "Carregando..." : "Carregar mais sessões"}
+                  </Button>
+                ) : (
+                  <Typography variant="body2" color="text.secondary">
+                    Todas as sessões desta pessoa foram carregadas.
+                  </Typography>
+                )}
+              </Stack>
             </>
           )}
         </Stack>

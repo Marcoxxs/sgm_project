@@ -1,15 +1,15 @@
 import {
-  collection, doc, getDoc, getDocFromServer, increment, limit, onSnapshot,
-  orderBy, query, runTransaction, serverTimestamp, where,
+  collection, doc, getCountFromServer, getDoc, getDocs, getDocsFromServer, limit, onSnapshot,
+  orderBy, query, runTransaction, serverTimestamp, startAfter, where,
 } from "firebase/firestore";
 import { academicCatalog } from "../../domain/people/academicCatalog";
 import {
   isRegistration, isVisitorCode, normalizeIdentifier, normalizePerson,
   personIdentifier, PersonValidationError, validatePerson,
 } from "../../domain/people/people";
-import { summarizePersonRecord } from "../../domain/people/personUsage";
+import { closedDurationSeconds, summarizePersonRecord } from "../../domain/people/personUsage";
 import {
-  createComputers, LabOperationError, sessionDurationSeconds, validateSessionStart,
+  createComputers, LabOperationError, validateSessionStart,
 } from "../../domain/sessions/labs";
 import { getFirebaseServices } from "../firebase/app";
 
@@ -21,7 +21,15 @@ const PERSON_KEYS = "personKeys";
 const ACTIVE_PERSONS = "activePersons";
 const COUNTERS = "counters";
 const VISITOR_COUNTER = "visitorCode";
-const HISTORY_LIMIT = 100;
+
+// Histórico individual em páginas por cursor, das sessões mais recentes para as
+// mais antigas. Não existe limite definitivo de documentos: `loadMorePersonHistory`
+// avança até o fim do histórico da pessoa.
+const HISTORY_PAGE_SIZE = 25;
+// Varredura dos totais: 300 documentos por página, somando durações derivadas dos
+// timestamps. Serve apenas para os totais da pessoa aberta em Registros.
+const TOTALS_PAGE_SIZE = 300;
+const TOTALS_MAX_PAGES = 50;
 
 const SYNC_ERROR_MESSAGE = "Não foi possível sincronizar os dados com o Cloud Firestore.";
 
@@ -80,8 +88,6 @@ function mapPerson(id, data) {
     createdAt: toMillis(data.createdAt),
     updatedAt: toMillis(data.updatedAt),
     active: data.active !== false,
-    accessCount: Number.isInteger(data.accessCount) ? data.accessCount : 0,
-    totalSeconds: Number.isInteger(data.totalSeconds) ? data.totalSeconds : 0,
     lastAccessAt: toMillis(data.lastAccessAt),
     lastLabId: data.lastLabId ?? null,
     lastPcNumber: Number.isInteger(data.lastPcNumber) ? data.lastPcNumber : null,
@@ -115,7 +121,6 @@ function mapSession(id, data) {
     endedAt: toMillis(data.endedAt),
     startedBy: data.startedBy ?? null,
     endedBy: data.endedBy ?? null,
-    ...(Number.isFinite(data.durationSeconds) && { durationSeconds: data.durationSeconds }),
   });
 }
 
@@ -152,6 +157,7 @@ export function createFirestoreLabRepository({ firestore, auth } = {}) {
   const histories = new Map();
   const historyErrors = new Map();
   const historyWatches = new Map();
+  const personTotals = new Map();
   let visitorCounter = null;
   let loaded = { computers: false, people: false, sessions: false };
   let state = { status: "idle", error: "", computers: [], people: [], sessions: [] };
@@ -243,6 +249,7 @@ export function createFirestoreLabRepository({ firestore, auth } = {}) {
     activeSessions.clear();
     histories.clear();
     historyErrors.clear();
+    personTotals.clear();
     visitorCounter = null;
     loaded = { computers: false, people: false, sessions: false };
     state = { status: "idle", error: "", computers: [], people: [], sessions: [] };
@@ -306,8 +313,6 @@ export function createFirestoreLabRepository({ firestore, auth } = {}) {
       academicPeriod: type === "student" ? Number(draft.academicPeriod) : null,
       courseShift: type === "student" ? draft.courseShift : null,
       active: true,
-      accessCount: 0,
-      totalSeconds: 0,
       lastAccessAt: null,
       lastLabId: null,
       lastPcNumber: null,
@@ -343,7 +348,11 @@ export function createFirestoreLabRepository({ firestore, auth } = {}) {
           if (key.exists()) throw retryableConflict();
           const personRef = doc(collection(db, PEOPLE));
           const now = serverTimestamp();
-          transaction.set(counterRef, { value: next, updatedAt: now }, { merge: true });
+          // O contador guarda o código emitido e a pessoa correspondente para que
+          // as regras vinculem o incremento ao cadastro criado no mesmo commit.
+          transaction.set(counterRef, {
+            value: next, visitorCode, personId: personRef.id, updatedAt: now,
+          }, { merge: true });
           transaction.set(keyRef, {
             personId: personRef.id, kind: "visitor", identifier: visitorCode, createdAt: now,
           });
@@ -427,41 +436,77 @@ export function createFirestoreLabRepository({ firestore, auth } = {}) {
     getPersonUsage(personId) {
       const person = findPerson(personId);
       if (!person) return null;
-      const history = histories.get(personId) ?? [];
+      const entry = historyWatches.get(personId);
+      const history = entry ? entry.sessions : [];
+      const totals = personTotals.get(personId) ?? null;
       return {
         person,
         history,
         lastSession: history[0] ?? summarizePersonRecord(person).lastSession,
-        accessCount: Number.isInteger(person.accessCount) ? person.accessCount : history.length,
-        totalSeconds: Number.isInteger(person.totalSeconds) ? person.totalSeconds : 0,
+        accessCount: totals?.count ?? null,
+        totalSeconds: totals?.totalSeconds ?? null,
+        totalsStatus: totals?.status ?? "idle",
+        totalsError: totals?.error ?? "",
       };
     },
 
-    // O histórico é carregado apenas para a pessoa aberta em Registros,
-    // limitado às sessões mais recentes (HISTORY_LIMIT).
+    hasMorePersonHistory: (personId) => historyWatches.get(personId)?.hasMore === true,
+    isLoadingPersonHistory: (personId) => historyWatches.get(personId)?.loading === true,
+    loadMorePersonHistory: (personId) => loadHistoryPage(personId),
+
+    // O histórico é carregado em páginas por cursor: a primeira página é um
+    // listener em tempo real e as seguintes são lidas sob demanda, sem limite
+    // definitivo de documentos e sem carregar todo o histórico de uma vez.
     watchPersonHistory(personId) {
       if (!personId) return () => {};
-      const watch = historyWatches.get(personId);
-      if (watch) {
-        watch.references += 1;
+      const existing = historyWatches.get(personId);
+      if (existing) {
+        existing.references += 1;
         return () => releaseHistory(personId);
       }
       const { db } = services();
-      const historyQuery = query(
+      const entry = {
+        sessions: [],
+        cursor: null,
+        hasMore: false,
+        loadedBeyondFirst: false,
+        loading: false,
+        references: 1,
+        generation: 0,
+        signature: "",
+        unsubscribe: null,
+      };
+      historyWatches.set(personId, entry);
+      histories.set(personId, Object.freeze([]));
+      entry.unsubscribe = onSnapshot(query(
         collection(db, SESSIONS),
         where("personId", "==", personId),
         orderBy("startedAt", "desc"),
-        limit(HISTORY_LIMIT),
-      );
-      const unsubscribe = onSnapshot(historyQuery, (result) => {
-        histories.set(personId, Object.freeze(result.docs.map((entry) => mapSession(entry.id, entry.data()))));
+        limit(HISTORY_PAGE_SIZE),
+      ), (result) => {
+        entry.sessions = mergeSessions(
+          entry.sessions,
+          result.docs.map((document) => mapSession(document.id, document.data())),
+        );
+        if (!entry.loadedBeyondFirst) {
+          entry.hasMore = result.size === HISTORY_PAGE_SIZE;
+          if (result.docs.length > 0) entry.cursor = result.docs[result.docs.length - 1];
+        }
+        histories.set(personId, Object.freeze(entry.sessions));
         historyErrors.delete(personId);
+        const signature = historySignature(entry.sessions);
         notify();
+        // Os totais são recalculados a partir do histórico completo sempre que o
+        // conjunto de sessões (ou o estado delas) muda, nunca a partir da página.
+        if (signature !== entry.signature) {
+          entry.signature = signature;
+          refreshPersonTotals(personId, entry);
+        }
       }, (error) => {
         historyErrors.set(personId, syncErrorMessage(error));
         notify();
       });
-      historyWatches.set(personId, { references: 1, unsubscribe });
+      refreshPersonTotals(personId, entry);
       return () => releaseHistory(personId);
     },
 
@@ -603,7 +648,6 @@ export function createFirestoreLabRepository({ firestore, auth } = {}) {
             startedAt: now,
           });
           transaction.update(personRef, {
-            accessCount: increment(1),
             lastAccessAt: now,
             lastLabId: computer.labId,
             lastPcNumber: computer.pcNumber,
@@ -647,7 +691,9 @@ export function createFirestoreLabRepository({ firestore, auth } = {}) {
           if (activeSnapshot.exists()) transaction.delete(activeRef);
           return { sessionId: sessionRef.id, personId: session.personId };
         });
-        await finalizeDuration(closed.sessionId, closed.personId);
+        // Não existe segunda escrita: endedAt/startedAt são os dados definitivos e
+        // a duração é derivada deles na leitura. Um erro de conexão aqui só pode
+        // deixar a sessão ativa (transação não commitada), nunca um total defasado.
         return closed;
       });
     },
@@ -656,34 +702,94 @@ export function createFirestoreLabRepository({ firestore, auth } = {}) {
     exitMaintenance: (computerId) => setMaintenance(computerId, false),
   };
 
-  // A duração definitiva é sempre derivada dos timestamps do servidor. Como o
-  // client SDK não lê o horário do servidor dentro da transação, o total por
-  // pessoa é consolidado após o commit, a partir do documento confirmado.
-  async function finalizeDuration(sessionId, personId) {
+  function mergeSessions(current, incoming) {
+    const byId = new Map(current.map((session) => [session.id, session]));
+    incoming.forEach((session) => byId.set(session.id, session));
+    return [...byId.values()].sort(sortByStart);
+  }
+
+  function historySignature(sessions) {
+    return sessions.map((session) => `${session.id}:${session.status}`).join("|");
+  }
+
+  // Totais de utilização independentes da página carregada: a contagem vem de uma
+  // agregação e a soma das durações percorre o histórico da pessoa até o limite operacional.
+  function refreshPersonTotals(personId, entry) {
+    const generation = entry.generation + 1;
+    entry.generation = generation;
+    personTotals.set(personId, { status: "loading", count: null, totalSeconds: null, error: "" });
+    notify();
+    (async () => {
+      try {
+        const { db } = services();
+        const base = query(collection(db, SESSIONS), where("personId", "==", personId));
+        const countResult = await getCountFromServer(base);
+        const ordered = query(base, orderBy("startedAt", "desc"));
+        let totalSeconds = 0;
+        let cursor = null;
+        let exceedsLimit = false;
+        for (let page = 0; page < TOTALS_MAX_PAGES; page += 1) {
+          const lastPage = page === TOTALS_MAX_PAGES - 1;
+          const remaining = cursor ? query(ordered, startAfter(cursor)) : ordered;
+          // Um documento extra na última página distingue o limite exato de uma soma incompleta.
+          const result = await getDocsFromServer(query(remaining, limit(TOTALS_PAGE_SIZE + Number(lastPage))));
+          if (result.size > TOTALS_PAGE_SIZE) {
+            exceedsLimit = true;
+            break;
+          }
+          result.docs.forEach((document) => {
+            totalSeconds += closedDurationSeconds(mapSession(document.id, document.data()));
+          });
+          if (result.size < TOTALS_PAGE_SIZE) break;
+          cursor = result.docs[result.docs.length - 1] ?? null;
+          if (!cursor) break;
+        }
+        if (!historyWatches.has(personId) || entry.generation !== generation) return;
+        personTotals.set(personId, {
+          status: exceedsLimit ? "limit-exceeded" : "ready",
+          count: countResult.data().count,
+          totalSeconds: exceedsLimit ? null : totalSeconds,
+          error: "",
+        });
+        notify();
+      } catch (error) {
+        if (!historyWatches.has(personId) || entry.generation !== generation) return;
+        personTotals.set(personId, {
+          status: "error", count: null, totalSeconds: null, error: syncErrorMessage(error),
+        });
+        notify();
+      }
+    })();
+  }
+
+  async function loadHistoryPage(personId) {
+    const entry = historyWatches.get(personId);
+    if (!entry || entry.loading || !entry.hasMore || !entry.cursor) return;
+    entry.loading = true;
+    notify();
     try {
       const { db } = services();
-      const sessionRef = doc(db, SESSIONS, sessionId);
-      const confirmed = await getDocFromServer(sessionRef);
-      if (!confirmed.exists()) return;
-      const data = confirmed.data();
-      if (Number.isFinite(data.durationSeconds)) return;
-      const startedAt = toMillis(data.startedAt);
-      const endedAt = toMillis(data.endedAt);
-      if (startedAt == null || endedAt == null) return;
-      const durationSeconds = sessionDurationSeconds(startedAt, endedAt);
-      await runTransaction(db, async (transaction) => {
-        const sessionSnapshot = await transaction.get(sessionRef);
-        if (!sessionSnapshot.exists() || Number.isFinite(sessionSnapshot.data().durationSeconds)) return;
-        transaction.update(sessionRef, { durationSeconds });
-        const personRef = doc(db, PEOPLE, personId);
-        const personSnapshot = await transaction.get(personRef);
-        if (personSnapshot.exists()) {
-          transaction.update(personRef, { totalSeconds: increment(durationSeconds) });
-        }
-      });
-    } catch {
-      // A sessão já foi encerrada com horários do servidor; a duração continua
-      // sendo calculada na leitura mesmo se a consolidação do total falhar.
+      const result = await getDocs(query(
+        collection(db, SESSIONS),
+        where("personId", "==", personId),
+        orderBy("startedAt", "desc"),
+        startAfter(entry.cursor),
+        limit(HISTORY_PAGE_SIZE),
+      ));
+      entry.sessions = mergeSessions(
+        entry.sessions,
+        result.docs.map((document) => mapSession(document.id, document.data())),
+      );
+      entry.loadedBeyondFirst = true;
+      entry.hasMore = result.size === HISTORY_PAGE_SIZE;
+      if (result.docs.length > 0) entry.cursor = result.docs[result.docs.length - 1];
+      histories.set(personId, Object.freeze(entry.sessions));
+      historyErrors.delete(personId);
+    } catch (error) {
+      historyErrors.set(personId, syncErrorMessage(error));
+    } finally {
+      entry.loading = false;
+      notify();
     }
   }
 
@@ -705,7 +811,10 @@ export function createFirestoreLabRepository({ firestore, auth } = {}) {
             : "O computador não está em manutenção.");
         }
         const now = serverTimestamp();
-        transaction.set(doc(collection(db, MAINTENANCE_EVENTS)), {
+        // O ID do evento é gerado pelo SDK e gravado no computador para que as
+        // regras liguem atomicamente o evento à transição de estado.
+        const eventRef = doc(collection(db, MAINTENANCE_EVENTS));
+        transaction.set(eventRef, {
           computerId,
           labId: computer.labId,
           pcNumber: computer.pcNumber,
@@ -716,6 +825,7 @@ export function createFirestoreLabRepository({ firestore, auth } = {}) {
         transaction.update(computerRef, {
           status: entering ? "maintenance" : "available",
           activeSessionId: null,
+          lastMaintenanceEventId: eventRef.id,
           updatedAt: now,
           updatedBy: uid,
         });
@@ -728,10 +838,12 @@ export function createFirestoreLabRepository({ firestore, auth } = {}) {
     if (!watch) return;
     watch.references -= 1;
     if (watch.references > 0) return;
-    watch.unsubscribe();
+    watch.generation += 1;
+    watch.unsubscribe?.();
     historyWatches.delete(personId);
     histories.delete(personId);
     historyErrors.delete(personId);
+    personTotals.delete(personId);
     notify();
   }
 }

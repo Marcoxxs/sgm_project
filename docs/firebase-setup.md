@@ -51,9 +51,13 @@ aprovadas, a publicação pode ser feita pelo console (Firestore → Regras) ou 
 npx firebase deploy --only firestore:rules --project sgmlab-uespi
 ```
 
-As regras desta etapa liberam operações apenas para monitores com `active: true`, validam
-campos e transições e mantêm `monitors`, computadores e coleções desconhecidas protegidos.
-Publique também os índices:
+As regras desta etapa liberam operações apenas para monitores com `active: true`, validam campos,
+snapshots acadêmicos, transições de estado e o vínculo entre evento de manutenção e computador, e
+mantêm `monitors`, computadores e coleções desconhecidas protegidos. Não há agregados de duração
+persistidos: `accessCount`, `totalSeconds` e `durationSeconds` são rejeitados pelas regras.
+O início de sessão exige que o documento da pessoa seja atualizado com os dados desse
+último acesso no mesmo commit. Se houver dados de uma versão anterior, verifique a
+compatibilidade antes de publicar, conforme a seção 3.2. Publique também os índices:
 
 ```bash
 npx firebase deploy --only firestore:indexes --project sgmlab-uespi
@@ -62,7 +66,10 @@ npx firebase deploy --only firestore:indexes --project sgmlab-uespi
 ## 3.1 Inicialização dos 39 computadores (uma única vez)
 
 O script é idempotente: cria somente os documentos ausentes, nunca sobrescreve estados e não é
-chamado pelo aplicativo.
+chamado pelo aplicativo. Cada computador recebe também `lastMaintenanceEventId: null`, o
+identificador auxiliar usado pelas regras para vincular evento e transição de manutenção.
+Documentos criados por uma versão anterior (sem esse campo) continuam aceitos, porque as regras
+usam valor padrão `null`; o campo passa a existir na primeira manutenção.
 
 ```bash
 gcloud auth application-default login   # credenciais administrativas locais
@@ -80,6 +87,37 @@ Para validar no emulador (sem credenciais):
 FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 GCLOUD_PROJECT=demo-sgmlab npm run seed:labs
 ```
 
+## 3.2 Compatibilidade e migração de campos legados
+
+As regras validam as chaves do documento resultante. A leitura de documentos legados
+continua autorizada para monitores ativos. A edição cadastral e o início de sessão pelo
+aplicativo falham enquanto o documento em `people` retiver `accessCount` ou `totalSeconds`.
+Uma sessão ativa que retenha `durationSeconds` também não pode ser encerrada pelo aplicativo.
+Sessões já encerradas continuam legíveis e imutáveis para clientes. O aplicativo ignora
+`durationSeconds` e deriva a duração de `startedAt` e `endedAt`.
+
+Se o inventário encontrar campos legados que bloqueiam operações:
+
+1. Confirme o projeto e o banco de destino e faça um backup verificável dos documentos
+   afetados, com acesso restrito. Teste a limpeza no emulador com dados representativos.
+2. Em janela de manutenção, faça um inventário administrativo somente leitura e revise
+   o plano de remoção. Identifique pessoas com qualquer um dos dois campos antigos
+   e sessões ativas com `durationSeconds`, inclusive se o valor for
+   `null`. Confira também se as sessões ativas têm o vínculo correspondente em
+   `activePersons` e no computador.
+3. Com autorização e credenciais administrativas, use o Admin SDK para remover apenas
+   `people.accessCount`, `people.totalSeconds` e `sessions.durationSeconds` das sessões ativas,
+   usando `FieldValue.delete()` com atualização parcial. Use a precondição `lastUpdateTime`
+   obtida do snapshot inventariado e revise conflitos antes de tentar novamente. Conserve
+   IDs, referências, projeções, autoria, timestamps e demais campos. Sessões encerradas
+   podem permanecer intactas.
+4. Repita o inventário, confira se os vínculos e os timestamps foram preservados e valide
+   edição, início e encerramento no emulador antes da liberação. Se existirem sessões
+   gravadas pelas regras anteriores, confira se a projeção de último acesso corresponde
+   à sessão mais recente de cada pessoa afetada. A regra nova protege os próximos inícios.
+
+Sem os campos legados que bloqueiam operações, a limpeza é dispensável.
+
 ## 4. Verificação do login e da operação
 
 1. `npm run dev` e abra a aplicação.
@@ -91,17 +129,22 @@ FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 GCLOUD_PROJECT=demo-sgmlab npm run seed:l
 6. Desative o monitor (`active: false`) e confirme a tela de acesso não autorizado.
 7. Confirme que a Home mostra os 39 computadores sincronizados e que o rodapé indica
    "Dados sincronizados com o Cloud Firestore em tempo real".
-8. Cadastre um aluno de teste, inicie uma sessão em um PC e confira a linha em Registros e o
-   "Em andamento" nos detalhes; encerre a sessão e confirme a duração.
-9. Abra a aplicação em duas janelas com o mesmo monitor e confirme que o estado dos PCs muda
-   nas duas sem recarregar.
-10. Teste manutenção em um PC livre, a recusa em ocupar um PC em manutenção e a recusa de
-    iniciar uma segunda sessão para a mesma pessoa.
-11. Somente depois dessas verificações remova os dados sintéticos do ambiente real, se houver.
+8. Cadastre um aluno de teste, inicie uma sessão em um PC e confira a linha em Registros (que
+   mostra o último acesso) e o "Em andamento" nos detalhes; encerre a sessão e confirme a
+   duração exibida e os totais da página de detalhes.
+9. Confira que a página de detalhes mostra "Total de acessos" e "Tempo total acumulado"
+   calculados sobre todo o histórico, e que o botão "Carregar mais sessões" aparece quando há
+   mais de 25 sessões.
+10. Abra a aplicação em duas janelas com o mesmo monitor e confirme que o estado dos PCs muda
+    nas duas sem recarregar.
+11. Teste manutenção em um PC livre, a recusa em ocupar um PC em manutenção e a recusa de
+    iniciar uma segunda sessão para a mesma pessoa. Confirme que o evento aparece em
+    `maintenanceEvents` com o mesmo ID gravado em `computers/{id}.lastMaintenanceEventId`.
+12. Somente depois dessas verificações remova os dados sintéticos do ambiente real, se houver.
 
 ## 5. Emulador local e testes de regras
 
-Requisitos: Java 11+ e as dependências de desenvolvimento instaladas.
+Requisitos: Java 21+ e as dependências de desenvolvimento instaladas.
 
 ```bash
 npm run test:rules

@@ -9,7 +9,7 @@ import PageHeader from "../components/PageHeader";
 import PersonIdentifierChip from "../components/records/PersonIdentifierChip";
 import { academicCatalog } from "../domain/people/academicCatalog";
 import {
-  formatDateTime, formatDuration, matchesCourse, matchesSearch, sortPersonSummaries,
+  formatDateTime, matchesCourse, matchesSearch, sortPersonSummaries,
 } from "../domain/people/personUsage";
 import { formatComputer, labName } from "../domain/sessions/labs";
 
@@ -21,7 +21,7 @@ const accessOptions = [
   { value: "oldest", label: "Mais antigos" },
 ];
 
-const columns = ["Nome", "Matrícula/Código", "Laboratório", "Computador", "Último acesso", "Tempo total"];
+const columns = ["Nome", "Matrícula/Código", "Laboratório", "Computador", "Último acesso"];
 
 export default function RecordsPage({ repository }) {
   const { status, error } = useSyncExternalStore(repository.subscribe, repository.getSnapshot);
@@ -165,7 +165,7 @@ export default function RecordsPage({ repository }) {
                     </Stack>
                   </TableCell>
                 </TableRow>
-              ) : pageRows.map(({ person, lastSession, totalSeconds }) => (
+              ) : pageRows.map(({ person, lastSession }) => (
                 <TableRow key={person.id} hover>
                   <TableCell>
                     <Link
@@ -185,7 +185,6 @@ export default function RecordsPage({ repository }) {
                   <TableCell sx={{ color: lastSession ? "text.primary" : "text.secondary" }}>
                     {lastSession ? formatDateTime(lastSession.startedAt) : "Sem acessos"}
                   </TableCell>
-                  <TableCell sx={{ fontVariantNumeric: "tabular-nums" }}>{formatDuration(totalSeconds)}</TableCell>
                 </TableRow>
               ))}
             </TableBody>

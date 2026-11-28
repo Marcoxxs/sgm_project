@@ -113,7 +113,6 @@ test("lista uma linha por pessoa, inclusive sem acessos, com os valores padrão"
 
   const zeliaRow = rowFor("Zélia Ramos");
   expect(zeliaRow.textContent).toContain("Sem acessos");
-  expect(zeliaRow.textContent).toContain("0h");
   expect(zeliaRow.textContent.match(/—/g)).toHaveLength(2);
 
   expect(container.querySelector('[aria-label="Matrícula 000123"]')?.textContent).toBe("000123");
@@ -169,21 +168,21 @@ test("ordena por acessos recentes e antigos mantendo quem não acessou no final"
   expect(listedNames()).toEqual(["Ana Beatriz", "Bruno Costa", "Carlos Pereira", "Zélia Ramos"]);
 });
 
-test("mostra laboratório, computador, último acesso e tempo total do acesso mais recente", () => {
+// A tabela de Registros exibe apenas o último acesso projetado; os totais de uso
+// são calculados na página de detalhes a partir do histórico completo.
+test("mostra laboratório, computador e último acesso de cada pessoa", () => {
   const { repository } = buildRepository();
   openRoute("/registros", repository);
 
   const anaRow = rowFor("Ana Beatriz");
   expect(anaRow.textContent).toContain("Carnaúba Lab");
   expect(anaRow.textContent).toContain("PC 03");
-  expect(anaRow.textContent).toContain("1h 30min");
   expect(anaRow.textContent).toContain("20/11/2026");
   expect(anaRow.textContent).toContain("11:00");
 
   const brunoRow = rowFor("Bruno Costa");
   expect(brunoRow.textContent).toContain("Delta Lab");
   expect(brunoRow.textContent).toContain("PC 05");
-  expect(brunoRow.textContent).toContain("0h");
 });
 
 test("abre os detalhes com identificação, dados acadêmicos e histórico individual", () => {
@@ -211,6 +210,22 @@ test("abre os detalhes com identificação, dados acadêmicos e histórico indiv
   expect(rows[1].textContent).toContain("PC 01");
   expect(rows[1].textContent).toContain("1h");
   expect(container.textContent).toContain("1h 30min");
+});
+
+test("explica o limite do tempo acumulado e mantém a contagem e o histórico", () => {
+  const { repository, ana } = buildRepository();
+  const getUsage = repository.getPersonUsage;
+  openRoute(`/registros/${ana.id}`, {
+    ...repository,
+    getPersonUsage: (id) => ({
+      ...getUsage(id), accessCount: 15_001, totalSeconds: null, totalsStatus: "limit-exceeded",
+    }),
+  });
+
+  expect(container.textContent).toContain("15001");
+  expect(container.textContent).toContain("Indisponível");
+  expect(container.textContent).toContain("ultrapassa o limite de 15.000 sessões");
+  expect(historyRows()).toHaveLength(2);
 });
 
 test("identifica sessão ativa sem inventar saída nem duração", () => {
@@ -369,7 +384,6 @@ test("integra Home, Registros e edição preservando o histórico", () => {
   expect(window.location.pathname).toBe("/registros");
   expect(rowFor("Integração Aluno").textContent).toContain("Delta Lab");
   expect(rowFor("Integração Aluno").textContent).toContain("PC 01");
-  expect(rowFor("Integração Aluno").textContent).toContain("0h");
 
   click(rowFor("Integração Aluno").querySelector("a"));
   expect(window.location.pathname).toBe(`/registros/${person.id}`);
@@ -384,7 +398,6 @@ test("integra Home, Registros e edição preservando o histórico", () => {
 
   click(container.querySelector('nav a[href="/registros"]'));
   expect(window.location.pathname).toBe("/registros");
-  expect(rowFor("Integração Aluno").textContent).toContain("2min");
   expect(rowFor("Integração Aluno").textContent).toContain("20/11/2026");
 
   click(rowFor("Integração Aluno").querySelector("a"));

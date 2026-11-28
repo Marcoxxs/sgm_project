@@ -46,11 +46,13 @@ Os nomes abaixo são uma proposta consistente; ajustar somente após auditar o r
 
 `type: 'student'|'visitor'`, `name`, `nameNormalized`, `registration` (string numérica, somente aluno), `visitorCode` (string VIS-XXXX, somente visitante), `course`, `academicPeriod`, `courseShift` (somente aluno), `createdAt`, `updatedAt`, `createdBy`, `active`.
 
+A projeção do último acesso (`lastSessionId`, `lastAccessAt`, `lastLabId`, `lastPcNumber`) é atualizada na mesma transação que inicia a sessão. A contagem de acessos e o tempo acumulado são calculados a partir de `sessions`, sem persistir `accessCount` ou `totalSeconds` em `people`.
+
 **Unicidade:** usar índices auxiliares com IDs determinísticos, por exemplo `personKeys/student_<matricula>` e `personKeys/visitor_<codigo>`, criados/atualizados em transação junto ao cadastro. Pesquisa prévia na interface não substitui garantia transacional. Matrícula como string para preservar zeros à esquerda. Código VIS gerado por transação/contador ou identificador sem colisão, não pelo número de documentos carregados.
 
 ### 5.2 `sessions/{sessionId}`
 
-`personId`, `labId: 'delta'|'carnauba'`, `pcNumber`, `startedAt`, `endedAt|null`, `status: 'active'|'closed'`, `startedBy`, `endedBy`, `createdAt`, `updatedAt`. `durationSeconds` pode ser persistido no fechamento como conveniência, mas deve ser validado/recalculável a partir dos timestamps. Preservar o laboratório e PC históricos em cada sessão. Não apagar sessões ao editar pessoas.
+`personId`, `labId: 'delta'|'carnauba'`, `pcNumber`, `startedAt`, `endedAt|null`, `status: 'active'|'closed'`, `startedBy`, `endedBy`, `createdAt`, `updatedAt`. A duração é derivada de `startedAt` e `endedAt`, gravados pelo servidor. `durationSeconds` não é persistido. Preservar o laboratório e PC históricos em cada sessão. Não apagar sessões ao editar pessoas.
 
 ### 5.3 `computers/{labId_pcNumber}`
 
@@ -96,7 +98,7 @@ Seletor **Aluno / Visitante**.
 
 Tabela **uma linha por pessoa cadastrada**, inclusive quem nunca acessou. Cabeçalho “Registros de Acesso”. Busca por nome, matrícula ou VIS, acionada pela lupa; filtros **Curso** e **Acessos** (Ordem alfabética padrão, Mais recentes, Mais antigos), aplicados pelo botão Filtrar; Limpar restaura defaults. Ordenação A–Z por padrão, inclusive resultados da busca.
 
-Colunas: **Nome | Matrícula | Laboratório | Computador | Último acesso | Tempo total**. Para visitantes, coluna matrícula mostra badge VIS; para zero acessos, “—”, “Sem acessos” e “0h”. Laboratório/PC/último acesso vêm da sessão mais recente da pessoa; tempo total soma sessões encerradas. Sem botão de exportação ou atualização no topo; sem menu de reticências por linha.
+Colunas: **Nome | Matrícula | Laboratório | Computador | Último acesso**. Para visitantes, a coluna matrícula mostra o badge VIS. Para pessoas sem acesso, laboratório e computador exibem “—” e o último acesso exibe “Sem acessos”. Laboratório, computador e último acesso vêm da sessão mais recente da pessoa. O tempo de uso é apresentado nos detalhes individuais e integra o escopo do Dashboard e dos relatórios PDF, conforme os filtros de cada relatório. Sem botão de exportação ou atualização no topo; sem menu de reticências por linha.
 
 **Clique no nome → Detalhes do Usuário:** cartão com identificação, curso/período/turno para aluno, total de acessos e tempo acumulado; botões **Editar dados** e **Voltar**. Histórico paginado, mais recente primeiro, com **Data | Laboratório | Computador | Entrada | Saída | Duração**. Sessão ativa mostra “Em andamento” em saída/duração conforme regra visual. Estado vazio explícito.
 
@@ -145,11 +147,11 @@ Página estática com FAQ curto: iniciar/encerrar sessão; cadastrar; consultar 
 1. Delta tem exatamente 15 PCs em 3×5 e Carnaúba 24 em 4×6; posições não mudam em viewport estreita.
 2. Dois monitores tentando iniciar no mesmo PC: só uma sessão é criada.
 3. PC em manutenção não aceita início; PC ocupado não entra em manutenção.
-4. Encerramento libera PC e grava duração coerente; erro de rede não apresenta sucesso falso.
+4. Encerramento libera o PC e grava o horário de saída no servidor. A duração exibida é coerente com os horários de entrada e saída. Erro de rede não apresenta sucesso falso.
 5. Matrícula duplicada é rejeitada mesmo com envios simultâneos; zeros à esquerda preservados.
 6. VIS é único e imutável; visitante pode ter acessos repetidos.
 7. Cadastro contextual retorna ao PC correto sem iniciar sessão automaticamente.
-8. Registros lista pessoas sem acesso e soma corretamente históricos; busca/ordenação funcionam.
+8. Registros lista pessoas sem acesso e permite busca e ordenação. Os detalhes individuais somam a duração das sessões encerradas e informam quando o histórico excede o limite operacional do cálculo.
 9. Edição não altera sessões passadas; cancelamento com mudanças pede confirmação.
 10. Filtros do Dashboard alteram todas as métricas e o PDF da mesma maneira.
 11. Sessão atravessando meia-noite/mês/turno é recortada corretamente nas horas de uso.

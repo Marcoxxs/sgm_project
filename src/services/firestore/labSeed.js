@@ -11,6 +11,9 @@ export function computerSeedData(computer, timestamp) {
     pcNumber: computer.number,
     status: "available",
     activeSessionId: null,
+    // Identificador auxiliar do último evento de manutenção, exigido pelas regras
+    // para vincular atomicamente evento e transição do computador.
+    lastMaintenanceEventId: null,
     updatedAt: timestamp,
   };
 }

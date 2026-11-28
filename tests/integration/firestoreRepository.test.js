@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { initializeTestEnvironment } from "@firebase/rules-unit-testing";
-import { collection, doc, getDocs, writeBatch } from "firebase/firestore";
+import { collection, doc, getDocs, Timestamp, writeBatch } from "firebase/firestore";
 import { createComputers } from "../../src/domain/sessions/labs";
 import { createFirestoreLabRepository } from "../../src/services/repositories/firestoreLabRepository";
 
@@ -39,6 +39,7 @@ beforeEach(async () => {
         pcNumber: computer.number,
         status: "available",
         activeSessionId: null,
+        lastMaintenanceEventId: null,
       });
     }
     await batch.commit();
@@ -175,7 +176,7 @@ describe("sessões e manutenção", () => {
 
     await repository.endSession("delta_01");
     await waitFor(() => repository.getSnapshot().computers.find(({ id }) => id === "delta_01")?.status === "available");
-    expect(repository.getSnapshot().sessions).toHaveLength(0);
+    await waitFor(() => repository.getSnapshot().sessions.length === 0, "sessão encerrada ainda listada como ativa");
     await expect(repository.endSession("delta_01")).rejects.toThrow(/Nenhuma sessão/);
   });
 
@@ -226,11 +227,16 @@ describe("sessões e manutenção", () => {
 
     await environment.withSecurityRulesDisabled(async (context) => {
       const events = await getDocs(collection(context.firestore(), "maintenanceEvents"));
-      expect(events.docs.map((event) => event.data().action)).toEqual(["entered", "exited"]);
+      expect(events.docs.map((event) => event.data().action).sort()).toEqual(["entered", "exited"]);
+      const exitEvent = events.docs.find((event) => event.data().action === "exited");
+      const computer = await getDocs(collection(context.firestore(), "computers"));
+      const delta02 = computer.docs.find((entry) => entry.id === "delta_02").data();
+      expect(delta02.lastMaintenanceEventId).toBe(exitEvent.id);
+      expect(delta02.status).toBe("available");
     });
   });
 
-  it("sincroniza dois clientes e calcula a duração pelos timestamps do servidor", async () => {
+  it("sincroniza dois clientes e deriva a duração dos timestamps do servidor", async () => {
     const first = await openRepository();
     const second = await openRepository("monitor-b");
     const person = await first.createPerson(studentDraft());
@@ -241,17 +247,186 @@ describe("sessões e manutenção", () => {
     await waitFor(() => second.getSnapshot().computers.find(({ id }) => id === "carnauba_03")?.status === "occupied", "segundo cliente não sincronizou");
     await first.endSession("carnauba_03");
 
-    await waitFor(() => first.getPersonHistory(person.id).length === 1, "histórico não carregou");
+    await waitFor(
+      () => first.getPersonHistory(person.id)[0]?.status === "closed",
+      "histórico não refletiu o encerramento",
+    );
     const session = first.getPersonHistory(person.id)[0];
     expect(session.status).toBe("closed");
     expect(Number.isFinite(session.startedAt)).toBe(true);
     expect(Number.isFinite(session.endedAt)).toBe(true);
     expect(session.endedAt).toBeGreaterThanOrEqual(session.startedAt);
-    if (Number.isFinite(session.durationSeconds)) {
-      expect(session.durationSeconds).toBe(Math.floor((session.endedAt - session.startedAt) / 1000));
-    }
-    expect(first.getPersonById(person.id).accessCount).toBe(1);
+    expect(session.durationSeconds).toBeUndefined();
+
+    await waitFor(
+      () => first.getPersonUsage(person.id).accessCount === 1,
+      "totais não carregaram",
+    );
+    const usage = first.getPersonUsage(person.id);
+    expect(usage.totalSeconds).toBe(Math.floor((session.endedAt - session.startedAt) / 1000));
   });
+
+  it("encerra em um único commit, sem duplicar duração em tentativas repetidas", async () => {
+    const repository = await openRepository();
+    const person = await repository.createPerson(studentDraft());
+    cleanups.push(repository.watchPersonHistory(person.id));
+
+    await repository.startSession("delta_04", person.id);
+    await repository.endSession("delta_04");
+
+    // Nenhuma segunda escrita consolida duração ou total: os timestamps do
+    // servidor são a fonte definitiva e a duração é derivada na leitura.
+    await environment.withSecurityRulesDisabled(async (context) => {
+      const db = context.firestore();
+      const sessions = await getDocs(collection(db, "sessions"));
+      expect(sessions.docs).toHaveLength(1);
+      expect(sessions.docs[0].data().durationSeconds).toBeUndefined();
+      expect(sessions.docs[0].data().endedAt).toBeTruthy();
+      const stored = await getDocs(collection(db, "people"));
+      const record = stored.docs.find((entry) => entry.id === person.id).data();
+      expect(record.totalSeconds).toBeUndefined();
+      expect(record.accessCount).toBeUndefined();
+      expect(record.lastSessionId).toBe(sessions.docs[0].id);
+    });
+
+    await expect(repository.endSession("delta_04")).rejects.toThrow(/Nenhuma sessão/);
+    await waitFor(() => repository.getPersonUsage(person.id).accessCount === 1);
+    const usage = repository.getPersonUsage(person.id);
+    expect(usage.history[0].status).toBe("closed");
+    expect(usage.totalSeconds).toBeGreaterThanOrEqual(0);
+  });
+
+  it("encerra sessões concorrentes de computadores diferentes sem perder agregados", async () => {
+    const first = await openRepository();
+    const second = await openRepository("monitor-b");
+    const alice = await first.createPerson(studentDraft({ registration: "000311", name: "Alice Lima" }));
+    const bob = await second.createPerson(studentDraft({ registration: "000322", name: "Bob Souza" }));
+    await waitFor(() => first.getPersonById(bob.id) && second.getPersonById(alice.id));
+    cleanups.push(first.watchPersonHistory(alice.id));
+    cleanups.push(second.watchPersonHistory(bob.id));
+
+    await first.startSession("carnauba_05", alice.id);
+    await second.startSession("carnauba_06", bob.id);
+    const results = await Promise.allSettled([
+      first.endSession("carnauba_05"),
+      second.endSession("carnauba_06"),
+    ]);
+    expect(results.map(({ status }) => status)).toEqual(["fulfilled", "fulfilled"]);
+
+    await waitFor(() => first.getPersonUsage(alice.id).accessCount === 1);
+    await waitFor(() => second.getPersonUsage(bob.id).accessCount === 1);
+    expect(first.getPersonUsage(alice.id).history[0].status).toBe("closed");
+    expect(second.getPersonUsage(bob.id).history[0].status).toBe("closed");
+  });
+
+  it("consulta todo o histórico individual com mais de 100 sessões", async () => {
+    const repository = await openRepository();
+    const person = await repository.createPerson(studentDraft({ registration: "000777", name: "Histórico Longo" }));
+    const total = 120;
+
+    await environment.withSecurityRulesDisabled(async (context) => {
+      const db = context.firestore();
+      const base = Date.now() - total * 120_000;
+      for (let index = 0; index < total; index += 1) {
+        const startedAt = Timestamp.fromMillis(base + index * 120_000);
+        const endedAt = Timestamp.fromMillis(base + index * 120_000 + 60_000);
+        await writeBatch(db).set(doc(db, "sessions", `historico-${String(index).padStart(3, "0")}`), {
+          personId: person.id,
+          personName: person.name,
+          personIdentifier: person.registration,
+          personAcademicSnapshot: {
+            type: "student",
+            course: "ciencias-da-computacao",
+            academicPeriod: 3,
+            courseShift: "manha",
+          },
+          labId: "delta",
+          computerId: "delta_05",
+          pcNumber: 5,
+          status: "closed",
+          startedAt,
+          endedAt,
+          durationSeconds: 9999, // Campo legado ignorado no cálculo.
+          startedBy: "monitor-a",
+          endedBy: "monitor-a",
+          createdAt: startedAt,
+          updatedAt: endedAt,
+        }).commit();
+      }
+    });
+
+    cleanups.push(repository.watchPersonHistory(person.id));
+    await waitFor(() => repository.getPersonHistory(person.id).length === 25, "primeira página não carregou");
+    expect(repository.hasMorePersonHistory(person.id)).toBe(true);
+
+    let guard = 0;
+    while (repository.hasMorePersonHistory(person.id) && guard < 20) {
+      await repository.loadMorePersonHistory(person.id);
+      guard += 1;
+    }
+
+    const history = repository.getPersonHistory(person.id);
+    expect(guard).toBeGreaterThan(0);
+    expect(history).toHaveLength(total);
+    expect(new Set(history.map(({ id }) => id)).size).toBe(total);
+    for (let index = 1; index < history.length; index += 1) {
+      expect(history[index - 1].startedAt).toBeGreaterThanOrEqual(history[index].startedAt);
+    }
+
+    // Totais sobre o histórico completo, não apenas sobre a página carregada.
+    await waitFor(() => repository.getPersonUsage(person.id).accessCount === total);
+    const usage = repository.getPersonUsage(person.id);
+    expect(usage.totalSeconds).toBe(total * 60);
+  });
+
+  it("calcula o tempo com 15.000 sessões e o omite se existir mais uma", async () => {
+    const repository = await openRepository();
+    const person = await repository.createPerson(studentDraft());
+    const limit = 15_000;
+    const base = Date.now() - (limit + 1) * 120_000;
+    const session = (index) => ({
+      personId: person.id,
+      status: "closed",
+      startedAt: Timestamp.fromMillis(base + index * 120_000),
+      endedAt: Timestamp.fromMillis(base + index * 120_000 + 60_000),
+    });
+
+    await environment.withSecurityRulesDisabled(async (context) => {
+      const db = context.firestore();
+      for (let first = 0; first < limit; first += 500) {
+        const batch = writeBatch(db);
+        for (let index = first; index < first + 500; index += 1) {
+          batch.set(doc(db, "sessions", `limite-${index}`), session(index));
+        }
+        await batch.commit();
+      }
+    });
+
+    cleanups.push(repository.watchPersonHistory(person.id));
+    await waitFor(() => repository.getPersonUsage(person.id).totalsStatus === "ready", "total no limite", 60_000);
+    expect(repository.getPersonUsage(person.id)).toMatchObject({
+      accessCount: limit, totalSeconds: limit * 60,
+    });
+
+    await environment.withSecurityRulesDisabled(async (context) => {
+      const db = context.firestore();
+      await writeBatch(db).set(doc(db, "sessions", "limite-extra"), session(limit)).commit();
+    });
+
+    await waitFor(
+      () => repository.getPersonUsage(person.id).totalsStatus === "limit-exceeded",
+      "limite de duração não detectado",
+      60_000,
+    );
+    expect(repository.getPersonUsage(person.id)).toMatchObject({
+      accessCount: limit + 1, totalSeconds: null,
+    });
+    const history = repository.getPersonHistory(person.id);
+    expect(history[0].id).toBe("limite-extra");
+    expect(repository.hasMorePersonHistory(person.id)).toBe(true);
+    await repository.loadMorePersonHistory(person.id);
+    expect(repository.getPersonHistory(person.id).length).toBeGreaterThan(history.length);
+  }, 150_000);
 });
 
 describe("falhas de conexão e autorização", () => {
