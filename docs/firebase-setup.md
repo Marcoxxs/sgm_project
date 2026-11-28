@@ -3,9 +3,9 @@
 Projeto: **SGMLab-UESPI** (`sgmlab-uespi`), plano Spark, autenticação por e-mail e senha,
 Cloud Firestore `(default)` em `southamerica-east1`.
 
-O código desta etapa já autentica e autoriza monitores, mas **mantém os dados operacionais em
-memória**. As regras publicadas bloqueiam as coleções operacionais; isso é intencional até o
-PROMPT 07B.
+A aplicação já autentica e autoriza monitores e persiste os dados operacionais no Cloud
+Firestore. As regras e os índices desta etapa precisam ser publicados manualmente, e os 39
+computadores inicializados uma única vez, antes do uso no projeto real.
 
 ## 1. Variáveis de ambiente
 
@@ -51,10 +51,36 @@ aprovadas, a publicação pode ser feita pelo console (Firestore → Regras) ou 
 npx firebase deploy --only firestore:rules --project sgmlab-uespi
 ```
 
-Nesta etapa as regras permitem apenas a leitura do próprio documento em `monitors` e negam
-todas as demais leituras e gravações de clientes.
+As regras desta etapa liberam operações apenas para monitores com `active: true`, validam
+campos e transições e mantêm `monitors`, computadores e coleções desconhecidas protegidos.
+Publique também os índices:
 
-## 4. Verificação do login
+```bash
+npx firebase deploy --only firestore:indexes --project sgmlab-uespi
+```
+
+## 3.1 Inicialização dos 39 computadores (uma única vez)
+
+O script é idempotente: cria somente os documentos ausentes, nunca sobrescreve estados e não é
+chamado pelo aplicativo.
+
+```bash
+gcloud auth application-default login   # credenciais administrativas locais
+GCLOUD_PROJECT=sgmlab-uespi npm run seed:labs -- --dry-run   # confira o plano
+GCLOUD_PROJECT=sgmlab-uespi npm run seed:labs
+```
+
+Alternativa sem `gcloud`: defina `GOOGLE_APPLICATION_CREDENTIALS` apontando para um arquivo de
+conta de serviço **fora do repositório** (o `.gitignore` bloqueia `*serviceAccount*.json`).
+Não é necessário habilitar o plano Blaze.
+
+Para validar no emulador (sem credenciais):
+
+```bash
+FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 GCLOUD_PROJECT=demo-sgmlab npm run seed:labs
+```
+
+## 4. Verificação do login e da operação
 
 1. `npm run dev` e abra a aplicação.
 2. Entre com a conta de monitor criada no Firebase Authentication.
@@ -63,6 +89,15 @@ todas as demais leituras e gravações de clientes.
 4. Clique em **Sair** e confirme o retorno para `/login`.
 5. Tente abrir `/registros` sem sessão: deve redirecionar para `/login`.
 6. Desative o monitor (`active: false`) e confirme a tela de acesso não autorizado.
+7. Confirme que a Home mostra os 39 computadores sincronizados e que o rodapé indica
+   "Dados sincronizados com o Cloud Firestore em tempo real".
+8. Cadastre um aluno de teste, inicie uma sessão em um PC e confira a linha em Registros e o
+   "Em andamento" nos detalhes; encerre a sessão e confirme a duração.
+9. Abra a aplicação em duas janelas com o mesmo monitor e confirme que o estado dos PCs muda
+   nas duas sem recarregar.
+10. Teste manutenção em um PC livre, a recusa em ocupar um PC em manutenção e a recusa de
+    iniciar uma segunda sessão para a mesma pessoa.
+11. Somente depois dessas verificações remova os dados sintéticos do ambiente real, se houver.
 
 ## 5. Emulador local e testes de regras
 
@@ -73,7 +108,8 @@ npm run test:rules
 ```
 
 O comando inicia apenas o emulador do Firestore (porta 8080) com `firestore.rules`, executa
-`tests/rules` e encerra o emulador. Nenhum dado real é utilizado.
+`tests/rules` (Security Rules) e `tests/integration` (repositório, concorrência, seed dos 39
+computadores) e encerra o emulador. Nenhum dado real é utilizado.
 
 Para desenvolvimento com emuladores, defina em `.env.local`:
 

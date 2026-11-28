@@ -7,7 +7,7 @@ export default defineConfig([
   globalIgnores(["build/", "dist/", "coverage/"]),
   js.configs.recommended,
   {
-    files: ["tests/**/*.js"],
+    files: ["tests/**/*.js", "scripts/**/*.mjs"],
     languageOptions: { globals: globals.node },
   },
   {

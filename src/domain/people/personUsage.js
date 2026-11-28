@@ -63,6 +63,26 @@ export function personSessions(personId, sessions) {
   );
 }
 
+// Resumo montado a partir dos agregados persistidos em people/{id}. É usado na
+// listagem de Registros, que não carrega o histórico completo de cada pessoa.
+export function summarizePersonRecord(person) {
+  const startedAt = Number.isFinite(person.lastAccessAt) ? person.lastAccessAt : null;
+  return {
+    person,
+    history: [],
+    lastSession: startedAt == null
+      ? null
+      : {
+        id: person.lastSessionId ?? null,
+        labId: person.lastLabId ?? null,
+        pcNumber: person.lastPcNumber ?? null,
+        startedAt,
+      },
+    accessCount: Number.isInteger(person.accessCount) ? person.accessCount : 0,
+    totalSeconds: Number.isInteger(person.totalSeconds) ? person.totalSeconds : 0,
+  };
+}
+
 export function summarizePerson(person, sessions) {
   const history = personSessions(person.id, sessions);
   return {

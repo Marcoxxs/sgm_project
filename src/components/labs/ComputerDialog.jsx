@@ -11,6 +11,7 @@ import {
   formatComputer, LabOperationError, sessionDurationSeconds, validateSessionStart,
 } from "../../domain/sessions/labs";
 import { isRegistration, normalizeIdentifier, personIdentifier } from "../../domain/people/people";
+import { settle } from "../../utils/async";
 import { computerStatus } from "./computerStatus";
 
 function ActiveSession({ session }) {
@@ -40,18 +41,19 @@ export default function ComputerDialog({
   const [person, setPerson] = useState(initialPerson ?? null);
   const [missingRegistration, setMissingRegistration] = useState("");
   const [notice, setNotice] = useState(null);
+  const [busy, setBusy] = useState(false);
   const status = computerStatus[computer.status];
   const maintenance = computer.status === "maintenance";
 
-  function perform(operation) {
+  function perform(operation, after) {
     setNotice(null);
-    try {
-      operation();
-    } catch (error) {
-      setNotice(error instanceof LabOperationError
+    settle(operation, {
+      onPending: setBusy,
+      onSuccess: after,
+      onFailure: (error) => setNotice(error instanceof LabOperationError
         ? { severity: "warning", text: error.message }
-        : { severity: "error", text: "Não foi possível concluir a operação. Tente novamente." });
-    }
+        : { severity: "error", text: "Não foi possível concluir a operação. Tente novamente." }),
+    });
   }
 
   function returnToActions() {
@@ -66,13 +68,19 @@ export default function ComputerDialog({
     setPerson(null);
     perform(() => {
       const value = normalizeIdentifier(identifier);
-      const match = repository.findPersonByIdentifier(value);
-      if (!match && isRegistration(value)) {
-        setMissingRegistration(value);
-        return;
-      }
-      if (!match) throw new LabOperationError("Código de visitante não encontrado. Confira o código ou faça o cadastro pela página Cadastros.");
-      setPerson(match);
+      return settle(() => repository.findPersonByIdentifier(value), {
+        onSuccess: (match) => {
+          if (!match && isRegistration(value)) {
+            setMissingRegistration(value);
+            return;
+          }
+          if (!match) throw new LabOperationError("Código de visitante não encontrado. Confira o código ou faça o cadastro pela página Cadastros.");
+          setPerson(match);
+        },
+        onFailure: (error) => {
+          throw error;
+        },
+      });
     });
   }
 
@@ -112,7 +120,7 @@ export default function ComputerDialog({
                     setNotice(null);
                   }}
                 />
-                <Button type="submit" variant="outlined" disabled={!identifier.trim()} sx={{ alignSelf: "flex-start" }}>
+                <Button type="submit" variant="outlined" disabled={!identifier.trim() || busy} sx={{ alignSelf: "flex-start" }}>
                   Consultar
                 </Button>
               </Stack>
@@ -130,6 +138,7 @@ export default function ComputerDialog({
                 <Button
                   variant="contained"
                   startIcon={<PlayArrowOutlined />}
+                  disabled={busy}
                   onClick={() => perform(() => {
                     validateSessionStart(computer);
                     setLookup(true);
@@ -140,21 +149,22 @@ export default function ComputerDialog({
                 <Button
                   variant="outlined"
                   startIcon={<BuildOutlined />}
-                  onClick={() => perform(() => {
-                    if (maintenance) repository.exitMaintenance(computer.id);
-                    else repository.enterMaintenance(computer.id);
-                    onSuccess(maintenance ? "Computador retirado da manutenção." : "Computador colocado em manutenção.");
-                  })}
+                  disabled={busy}
+                  onClick={() => perform(
+                    () => (maintenance ? repository.exitMaintenance(computer.id) : repository.enterMaintenance(computer.id)),
+                    () => onSuccess(maintenance ? "Computador retirado da manutenção." : "Computador colocado em manutenção."),
+                  )}
                 >
                   {maintenance ? "Retirar da manutenção" : "Manutenção"}
                 </Button>
                 <Button
                   variant="outlined"
                   startIcon={<StopOutlined />}
-                  onClick={() => perform(() => {
-                    repository.endSession(computer.id);
-                    onSuccess("Sessão encerrada.");
-                  })}
+                  disabled={busy}
+                  onClick={() => perform(
+                    () => repository.endSession(computer.id),
+                    () => onSuccess("Sessão encerrada."),
+                  )}
                 >
                   Encerrar sessão
                 </Button>
@@ -173,12 +183,14 @@ export default function ComputerDialog({
           <Button onClick={returnToActions}>Voltar</Button>
           <Button
             variant="contained"
-            disabled={!person}
-            onClick={() => perform(() => {
-              repository.startSession(computer.id, person.id);
-              returnToActions();
-              onSuccess("Sessão iniciada.");
-            })}
+            disabled={!person || busy}
+            onClick={() => perform(
+              () => repository.startSession(computer.id, person.id),
+              () => {
+                returnToActions();
+                onSuccess("Sessão iniciada.");
+              },
+            )}
           >
             Confirmar início
           </Button>

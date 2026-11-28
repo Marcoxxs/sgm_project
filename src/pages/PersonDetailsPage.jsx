@@ -14,6 +14,7 @@ import {
   closedDurationSeconds, formatDate, formatDuration, formatTime,
 } from "../domain/people/personUsage";
 import { LabOperationError, formatComputer, labName } from "../domain/sessions/labs";
+import { settle } from "../utils/async";
 
 const historyColumns = ["Data", "Laboratório", "Computador", "Entrada", "Saída", "Duração"];
 const discardMessage = "Descartar as alterações não salvas?";
@@ -42,9 +43,10 @@ function Field({ label, value }) {
 export default function PersonDetailsPage({ repository }) {
   const { personId } = useParams();
   const navigate = useNavigate();
-  useSyncExternalStore(repository.subscribe, repository.getSnapshot);
+  const { status: syncStatus, error: syncError } = useSyncExternalStore(repository.subscribe, repository.getSnapshot);
   const person = repository.getPersonById(personId);
   const usage = person ? repository.getPersonUsage(personId) : null;
+  const historyError = repository.getPersonHistoryError?.(personId) ?? "";
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(null);
   const [errors, setErrors] = useState({});
@@ -64,6 +66,11 @@ export default function PersonDetailsPage({ repository }) {
     setFailure("");
     setPage(0);
   }, [personId]);
+
+  useEffect(() => {
+    if (!repository.watchPersonHistory) return undefined;
+    return repository.watchPersonHistory(personId);
+  }, [personId, repository]);
 
   useEffect(() => {
     if (!dirty) return undefined;
@@ -89,6 +96,22 @@ export default function PersonDetailsPage({ repository }) {
   function goBack() {
     if (dirty && !window.confirm(discardMessage)) return;
     navigate("/registros");
+  }
+
+  if (syncStatus === "loading" || (syncStatus === "idle" && !person && repository.watchPersonHistory)) {
+    return (
+      <Stack spacing={3}>
+        <Button startIcon={<ArrowBack />} onClick={() => navigate("/registros")} sx={{ alignSelf: "flex-start" }}>
+          Voltar
+        </Button>
+        <PageHeader title="Carregando registro" description="Aguarde a sincronização com o Cloud Firestore." />
+        <Card>
+          <Stack spacing={1.5} sx={{ p: { xs: 2, sm: 3 } }}>
+            <Typography color="text.secondary">Buscando os dados cadastrais e o histórico desta pessoa...</Typography>
+          </Stack>
+        </Card>
+      </Stack>
+    );
   }
 
   if (!person) {
@@ -132,15 +155,17 @@ export default function PersonDetailsPage({ repository }) {
   function save() {
     setErrors({});
     setFailure("");
-    try {
-      repository.updatePerson(person.id, draft);
-      setEditing(false);
-      setDraft(null);
-      setMessage("Dados cadastrais atualizados.");
-    } catch (error) {
-      if (error instanceof PersonValidationError) setErrors(error.fields);
-      else setFailure(error instanceof LabOperationError ? error.message : "Não foi possível salvar os dados. Tente novamente.");
-    }
+    settle(() => repository.updatePerson(person.id, draft), {
+      onSuccess: () => {
+        setEditing(false);
+        setDraft(null);
+        setMessage("Dados cadastrais atualizados.");
+      },
+      onFailure: (error) => {
+        if (error instanceof PersonValidationError) setErrors(error.fields);
+        else setFailure(error instanceof LabOperationError ? error.message : "Não foi possível salvar os dados. Tente novamente.");
+      },
+    });
   }
 
   function editField(name) {
@@ -169,6 +194,8 @@ export default function PersonDetailsPage({ repository }) {
         title={person.name}
         description="Dados cadastrais, totais de utilização e histórico de acessos."
       />
+      {syncStatus === "error" && <Alert severity="error">{syncError}</Alert>}
+      {historyError && <Alert severity="error">{historyError}</Alert>}
 
       <Card>
         <Stack spacing={2.5} sx={{ p: { xs: 2, sm: 3 } }}>

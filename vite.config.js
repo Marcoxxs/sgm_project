@@ -6,6 +6,6 @@ export default defineConfig({
   test: {
     // Os testes de Security Rules exigem o Firebase Emulator Suite e são executados
     // separadamente por `npm run test:rules`.
-    exclude: ["**/node_modules/**", "**/dist/**", "tests/rules/**"],
+    exclude: ["**/node_modules/**", "**/dist/**", "tests/rules/**", "tests/integration/**"],
   },
 });

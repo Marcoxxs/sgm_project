@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { Alert, Box, Card, Snackbar, Stack, Tab, Tabs, Typography } from "@mui/material";
+import { Alert, Box, Button, Card, Snackbar, Stack, Tab, Tabs, Typography } from "@mui/material";
 import { useLocation, useNavigate } from "react-router-dom";
 import PageHeader from "../components/PageHeader";
 import ComputerDialog from "../components/labs/ComputerDialog";
@@ -7,31 +7,17 @@ import LabMap from "../components/labs/LabMap";
 import LabStatusSummary from "../components/labs/LabStatusSummary";
 import { formatComputer, labs } from "../domain/sessions/labs";
 import { readRegistrationContext } from "../domain/sessions/registrationContext";
-
-function readReturn(state, repository) {
-  const origin = readRegistrationContext(state?.labReturn);
-  if (!origin) return {};
-  const labId = origin.labId;
-  if (!state.labReturn.personId) return { labId };
-  const person = repository.findPersonByIdentifier(origin.registration);
-  if (person?.id !== state.labReturn.personId) return { labId };
-  const computer = repository.getSnapshot().computers.find(({ id }) => id === origin.computerId);
-  if (computer?.status !== "available") {
-    const label = computer ? formatComputer(computer.number) : "computador de origem";
-    return { labId, warning: `Aluno cadastrado. O ${label} não está mais disponível para iniciar uma sessão.` };
-  }
-  return { labId, pending: { id: computer.id, person }, message: "Aluno cadastrado." };
-}
+import { settle } from "../utils/async";
 
 export default function HomePage({ repository }) {
   const location = useLocation();
   const navigate = useNavigate();
-  const [resume] = useState(() => readReturn(location.state, repository));
-  const [labId, setLabId] = useState(resume.labId ?? labs[0].id);
-  const [selection, setSelection] = useState(resume.pending ?? null);
-  const [warning, setWarning] = useState(resume.warning ?? "");
-  const [message, setMessage] = useState(resume.message ?? "");
-  const { computers, sessions } = useSyncExternalStore(repository.subscribe, repository.getSnapshot);
+  const origin = readRegistrationContext(location.state?.labReturn);
+  const [labId, setLabId] = useState(origin?.labId ?? labs[0].id);
+  const [selection, setSelection] = useState(null);
+  const [warning, setWarning] = useState("");
+  const [message, setMessage] = useState("");
+  const { computers, sessions, status, error } = useSyncExternalStore(repository.subscribe, repository.getSnapshot);
   const labComputers = computers.filter((computer) => computer.labId === labId);
   const activeSessions = new Map(sessions
     .filter((session) => session.status === "active")
@@ -39,14 +25,43 @@ export default function HomePage({ repository }) {
   const selected = computers.find((computer) => computer.id === selection?.id);
 
   useEffect(() => {
-    if (location.state?.labReturn) {
-      navigate(location.pathname, { replace: true, state: null });
-    }
-  }, [location.pathname, location.state, navigate]);
+    const returned = location.state?.labReturn;
+    if (!returned) return undefined;
+    const context = readRegistrationContext(returned);
+    const { personId } = returned;
+    navigate(location.pathname, { replace: true, state: null });
+    if (!context || !personId) return undefined;
+    let active = true;
+    settle(() => repository.findPersonByIdentifier(context.registration), {
+      onFailure: (failure) => {
+        if (active) setWarning(failure?.message || "Aluno cadastrado, mas não foi possível reabrir o computador de origem.");
+      },
+      onSuccess: (person) => {
+        if (!active || person?.id !== personId) return;
+        const computer = repository.getSnapshot().computers.find(({ id }) => id === context.computerId);
+        if (computer?.status !== "available") {
+          const label = computer ? formatComputer(computer.number) : "computador de origem";
+          setWarning(`Aluno cadastrado. O ${label} não está mais disponível para iniciar uma sessão.`);
+          return;
+        }
+        setSelection({ id: computer.id, person });
+        setMessage("Aluno cadastrado.");
+      },
+    });
+    return () => { active = false; };
+  }, [location.pathname, location.state, navigate, repository]);
 
   return (
     <Stack spacing={{ xs: 2, md: 3 }}>
       <PageHeader title="Home" description="Selecione um laboratório e abra uma estação para operar." />
+      {status === "error" && (
+        <Alert
+          severity="error"
+          action={repository.retry ? <Button color="inherit" size="small" onClick={() => repository.retry()}>Tentar novamente</Button> : undefined}
+        >
+          {error}
+        </Alert>
+      )}
       {warning && <Alert severity="warning" onClose={() => setWarning("")}>{warning}</Alert>}
       <Card>
         <Tabs
@@ -95,8 +110,12 @@ export default function HomePage({ repository }) {
                   activeSessions={activeSessions}
                   onSelect={(id) => setSelection({ id })}
                 />
-                <Typography variant="body2" color="text.secondary">
-                  Dados temporários em memória. As alterações se perdem ao recarregar.
+                <Typography variant="body2" color={status === "error" ? "error" : "text.secondary"}>
+                  {status === "ready"
+                    ? "Dados sincronizados com o Cloud Firestore em tempo real."
+                    : status === "error"
+                      ? "Sem sincronização com o Cloud Firestore. As operações não serão concluídas enquanto a conexão não for restabelecida."
+                      : "Carregando os dados dos laboratórios do Cloud Firestore..."}
                 </Typography>
               </Stack>
             )}

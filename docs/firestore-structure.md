@@ -1,171 +1,147 @@
-# SGMLab — Estrutura proposta do Cloud Firestore
+# SGMLab — Estrutura do Cloud Firestore (PROMPT 07B)
 
-Documento de planejamento da persistência definitiva. Nesta etapa (PROMPT 07A) **nenhum
-documento operacional é criado no banco real**: Home, Cadastros e Registros continuam usando
-o `memoryLabRepository`. A implementação das transações e do repositório Firestore ocorre no
-PROMPT 07B.
+Documento da persistência operacional implementada. A Home, os Cadastros e os Registros usam
+`firestoreLabRepository`; o `memoryLabRepository` permanece apenas para os testes automatizados,
+sem fallback silencioso em produção.
 
 ## 1. Princípios
 
-- Uma única fonte de verdade por conceito: pessoas, sessões, computadores, manutenção e notas.
-- Identificadores internos estáveis (`personId`, `computerId`, `sessionId`) preservados.
-- Matrícula sempre armazenada como **string**, preservando zeros à esquerda (`"00123"`).
-- Código VIS único, sequencial e imutável (`VIS-0001`), gerado por transação.
+- Uma única fonte de verdade por conceito: pessoas, sessões, computadores, manutenção e contador.
+- Identificadores internos estáveis: o ID do documento em `people` (gerado pelo Firestore) é o
+  `personId` usado em sessões e chaves, independente da matrícula ou do código VIS.
+- Matrícula sempre como **string** (`"00123"`); código VIS imutável (`VIS-0001`).
 - Timestamps gravados com `serverTimestamp()`; exibição em `America/Fortaleza`.
-- Toda operação concorrente (cadastro, início/encerramento de sessão, manutenção) em transação.
-- Nenhum histórico é apagado ao editar uma pessoa; `personAcademicSnapshot` preserva o curso,
-  turno e período vigentes no momento da sessão.
-- Consultas sempre limitadas por índice/intervalo, compatíveis com as cotas do plano Spark.
+- Toda operação concorrente em transação; nenhuma confirmação visual antes do commit.
+- Histórico de sessões nunca é apagado nem alterado, exceto o fechamento e a duração derivada.
+- Leituras em tempo real apenas para o que é exibido; histórico individual limitado.
 
 ## 2. Coleções
 
 ### 2.1 `monitors/{uid}`
 
-| Campo | Tipo | Obrigatório | Observação |
-| --- | --- | --- | --- |
-| `name` | string | sim | Nome exibido na sidebar |
-| `active` | boolean | sim | Somente `true` autoriza o acesso |
-| `email` | string | não | Apenas exibição |
-| `createdAt` / `updatedAt` | timestamp | não | Auditoria administrativa |
-
-Documento identificado pelo UID do Firebase Authentication. Criado e alterado **somente** por
-administração confiável (Firebase Console nesta etapa). O cliente apenas lê o próprio documento.
+`name`, `email`, `active`, `createdAt`. Documento identificado pelo UID do Authentication,
+criado e alterado **somente** no Console. O cliente lê apenas o próprio documento.
 
 ### 2.2 `people/{personId}`
 
 | Campo | Tipo | Observação |
 | --- | --- | --- |
-| `id` | string | Igual ao ID do documento (`person-1`, …); vínculo estável com sessões |
-| `type` | `"student" \| "visitor"` | Aluno ou visitante |
-| `name`, `nameNormalized` | string | Nome e versão sem acento/caixa para busca |
-| `registration` | string \| null | Somente aluno; dígitos, zeros à esquerda preservados |
-| `visitorCode` | string \| null | Somente visitante; `VIS-XXXX` imutável |
-| `course`, `courseShift` | string \| null | IDs do catálogo acadêmico |
+| `type` | `student` \| `visitor` | |
+| `name`, `nameNormalized` | string | Busca sem acento/caixa |
+| `registration` | string \| null | Somente aluno; zeros à esquerda preservados |
+| `visitorCode` | string \| null | Somente visitante; imutável |
+| `course`, `courseShift` | string \| null | IDs do catálogo oficial |
 | `academicPeriod` | number \| null | 1 a 10 |
-| `createdAt`, `updatedAt` | timestamp | `updatedAt` alterado apenas na edição cadastral |
-| `createdBy` | string | UID do monitor responsável |
-| `active` | boolean | Pessoas com histórico não são excluídas |
+| `active` | boolean | Pessoas não são excluídas |
+| `accessCount` | number | Agregado mantido na transação de início |
+| `totalSeconds` | number | Soma de sessões encerradas |
+| `lastAccessAt` | timestamp \| null | Último início de sessão |
+| `lastLabId`, `lastPcNumber`, `lastSessionId` | string/number/null | Último acesso para Registros |
+| `createdAt`, `updatedAt` | timestamp | Servidor |
+| `createdBy`, `updatedBy` | string | UID do monitor |
+
+Os campos agregados existem para a tabela de Registros não precisar carregar o histórico de
+todas as pessoas. A duração exibida no histórico é sempre recalculada a partir de
+`startedAt`/`endedAt`.
 
 ### 2.3 `sessions/{sessionId}`
 
-| Campo | Tipo | Observação |
-| --- | --- | --- |
-| `personId` | string | Referência a `people` |
-| `personName`, `personIdentifier` | string | Snapshot de exibição no histórico |
-| `personAcademicSnapshot` | map | `{ type, course, academicPeriod, courseShift }` |
-| `labId` | `"delta" \| "carnauba"` | |
-| `computerId` | string | `delta_01` … `carnauba_24` |
-| `pcNumber` | number | 1–15 (Delta) ou 1–24 (Carnaúba) |
-| `status` | `"active" \| "closed"` | |
-| `startedAt`, `endedAt` | timestamp \| null | `endedAt` nulo enquanto ativa |
-| `durationSeconds` | number \| null | Conveniência no fechamento; recalculável |
-| `startedBy`, `endedBy` | string | UID do monitor responsável |
-
-Coleção somente de inserção e atualização de fechamento: sessões encerradas nunca são apagadas.
+`personId`, `personName`, `personIdentifier`, `personAcademicSnapshot`
+(`{type, course, academicPeriod, courseShift}`), `labId`, `computerId`, `pcNumber`,
+`status` (`active` \| `closed`), `startedAt`, `endedAt`, `startedBy`, `endedBy`,
+`createdAt`, `updatedAt` e, após o fechamento confirmado, `durationSeconds`
+(conveniência recalculável). Sessões encerradas são imutáveis fora do registro da duração.
 
 ### 2.4 `computers/{computerId}`
 
-| Campo | Tipo | Observação |
-| --- | --- | --- |
-| `labId` | `"delta" \| "carnauba"` | |
-| `pcNumber` | number | Posição física imutável |
-| `status` | `"available" \| "occupied" \| "maintenance"` | |
-| `activeSessionId` | string \| null | Sessão ativa do PC |
-| `updatedAt` | timestamp | |
-| `updatedBy` | string | UID do monitor |
+`labId`, `pcNumber`, `status` (`available` \| `occupied` \| `maintenance`),
+`activeSessionId`, `updatedAt`, `updatedBy`. São exatamente 39 documentos:
+`delta_01`…`delta_15` (3×5) e `carnauba_01`…`carnauba_24` (4×6). Nenhum cliente cria ou exclui
+computadores; a criação é administrativa e idempotente.
 
-39 documentos fixos, semeados uma única vez: Delta 01–15 (3×5) e Carnaúba 01–24 (4×6).
-A posição nunca é reordenada, nem em telas estreitas.
+### 2.5 `personKeys/{student_<matricula> | visitor_<VIS-XXXX>}`
 
-### 2.5 `personKeys/{key}`
+`personId`, `kind`, `identifier`, `createdAt`. Criada na mesma transação de `people`; a edição
+de matrícula cria a nova chave e exclui a antiga no mesmo commit. É o mecanismo transacional de
+unicidade — a verificação visual no formulário é apenas conveniência.
 
-| Campo | Tipo | Observação |
-| --- | --- | --- |
-| `personId` | string | Pessoa proprietária do identificador |
-| `kind` | `"student" \| "visitor"` | |
-| `createdAt` | timestamp | |
+### 2.6 `counters/visitorCode`
 
-IDs determinísticos: `student_<matricula>` e `visitor_<codigoVIS>`. A criação em transação
-com `people` garante unicidade mesmo com envios simultâneos; a consulta prévia na interface é
-apenas conveniência. A edição de matrícula atualiza a chave na mesma transação.
+`value` (número entre 1 e 9999) e `updatedAt`. O próximo VIS é lido e incrementado em transação
+junto com a pessoa e a chave. Nenhum código é reutilizado; a quantidade de documentos nunca é
+usada como gerador.
 
-### 2.6 `counters/{counterId}`
+### 2.7 `activePersons/{personId}`
 
-Documento único `counters/visitorCode` com `value: number`. O próximo código VIS é obtido por
-`runTransaction` (leitura + incremento + criação da pessoa e de `personKeys`), nunca pela
-contagem de documentos carregados. Códigos emitidos não são reaproveitados.
+`personId`, `sessionId`, `computerId`, `startedAt`. Criado no início e removido no encerramento,
+na mesma transação do computador e da sessão. Impede sessões simultâneas da mesma pessoa,
+inclusive em laboratórios diferentes.
 
-### 2.7 `maintenanceEvents/{eventId}`
+### 2.8 `maintenanceEvents/{eventId}`
 
-| Campo | Tipo | Observação |
-| --- | --- | --- |
-| `computerId` | string | |
-| `action` | `"entered" \| "exited"` | |
-| `timestamp` | timestamp | |
-| `actorUid` | string | Monitor responsável |
-| `note` | string | Opcional |
+`computerId`, `labId`, `pcNumber`, `action` (`entered` \| `exited`), `timestamp`, `actorUid`.
+Criado junto com a mudança de estado do computador; base histórica para disponibilidade.
 
-### 2.8 `notes/{noteId}`
+### 2.9 `notes/{noteId}`
 
-| Campo | Tipo | Observação |
-| --- | --- | --- |
-| `title`, `body` | string | Conteúdo do recado |
-| `color` | string | Paleta permitida |
-| `authorUid` | string | Definido pela sessão, nunca por campo livre |
-| `authorName` | string | Snapshot de exibição |
-| `createdAt`, `updatedAt` | timestamp | |
+Reservada para a etapa de Anotações; permanece bloqueada pelas regras atuais (coleção
+desconhecida) até ser implementada.
 
 ## 3. Concorrência e integridade
 
-- **Início de sessão** (transação): ler `computers/{id}` e as sessões ativas da pessoa;
-  falhar se o PC não estiver `available` ou se a pessoa já possuir sessão ativa; criar a sessão
-  com `startedAt = serverTimestamp()`, marcar o PC como `occupied` e gravar `activeSessionId`.
-- **Encerramento** (transação): validar que a sessão é a ativa do PC, gravar `endedAt`,
-  `durationSeconds` não negativo, `status = closed`, liberar o PC e limpar `activeSessionId`.
-- **Manutenção** (transação): entrada só em PC `available`; saída só em `maintenance`;
-  registrar evento com o UID do monitor.
-- **Cadastro/edição** (transação): validar dados, garantir `personKeys` livre, atualizar
-  `people` e a chave de identificador juntos.
-- Duas sessões simultâneas no mesmo PC ou da mesma pessoa são impedidas pela releitura dentro
-  da transação; se a 07B exigir, um documento `activePersons/{personId}` reforça a unicidade.
-- Falha de rede não deve produzir estado visual de sucesso: a interface só confirma após o
-  commit da transação.
+- **Cadastro de aluno**: transação lê `personKeys/student_<matricula>`; se existir, rejeita;
+  senão cria a chave e a pessoa juntas.
+- **Cadastro de visitante**: transação lê o contador, calcula o próximo VIS, confere a chave do
+  candidato, grava contador + chave + pessoa. Se dois monitores calcularem o mesmo código, a
+  chave duplicada faz o commit falhar e o repositório relê o contador e repete (até 5 vezes),
+  emitindo códigos distintos.
+- **Início de sessão**: transação valida computador disponível, pessoa ativa, ausência de
+  `activePersons/{personId}`; cria a sessão, ocupa o computador, grava o vínculo da pessoa e
+  incrementa os agregados.
+- **Encerramento**: transação valida a sessão ativa do computador, grava `endedAt`, libera o
+  computador e remove `activePersons`. Depois do commit, relê o documento confirmado e registra
+  `durationSeconds` e o total da pessoa a partir dos timestamps do servidor.
+- **Manutenção**: transação bloqueia computador ocupado, grava o evento e altera o estado.
 
 ## 4. Índices
 
-Índices de campo único são automáticos. Os compostos abaixo serão criados apenas quando as
-consultas correspondentes existirem (PROMPT 07B), em `firestore.indexes.json`:
+`firestore.indexes.json` declara o único composto necessário:
 
 | Coleção | Campos | Uso |
 | --- | --- | --- |
-| `sessions` | `personId` ASC, `startedAt` DESC | Histórico individual e último acesso |
-| `sessions` | `personId` ASC, `status` ASC | Verificação de sessão ativa da pessoa |
-| `sessions` | `status` ASC, `startedAt` DESC | Sessões ativas e mapa |
-| `sessions` | `labId` ASC, `startedAt` ASC | Dashboard por laboratório e período |
-| `people` | `active` ASC, `nameNormalized` ASC | Listagem de Registros |
-| `notes` | `createdAt` DESC | Mural recente primeiro |
+| `sessions` | `personId` ASC, `startedAt` DESC | Histórico individual (limite de 100) |
 
-Estratégia de cotas (Spark): consultas sempre filtradas por pessoa, laboratório ou intervalo de
-datas; paginação no histórico; nenhuma varredura de coleção completa; Dashboard calculado a
-partir de consultas limitadas ao período selecionado.
+As demais consultas são de campo único (automáticas): `sessions.status == active`,
+`people` (coleção pequena), `computers` (39 documentos), `counters/visitorCode`.
 
-## 5. Regras de segurança nesta etapa (07A)
+## 5. Custos estimados (plano Spark)
 
-`firestore.rules` adota negação por padrão:
+| Operação | Leituras | Gravações |
+| --- | --- | --- |
+| Abrir a Home / um monitor conectado | 39 computadores + pessoas + sessões ativas + contador (listeners) | 0 |
+| Cadastrar aluno | 2 (chave; conflito raro +1) | 2 (pessoa + chave) |
+| Cadastrar visitante | 3 (contador + chave; repetição eventual) | 3 (contador + chave + pessoa) |
+| Iniciar sessão | 3 (computador, pessoa, vínculo) | 4 (sessão, computador, vínculo, agregados) |
+| Encerrar sessão | 4 + 2 na consolidação | 2 + 2 na consolidação |
+| Manutenção | 1 | 2 (evento + computador) |
+| Abrir detalhes de uma pessoa | 1 pessoa + até 100 sessões | 0 |
 
-- Nenhum acesso para usuários não autenticados.
-- `monitors/{uid}`: `get` somente do próprio documento; `list`, `create`, `update` e `delete`
-  negados.
-- Todas as coleções operacionais (`people`, `sessions`, `computers`, `personKeys`,
-  `maintenanceEvents`, `counters`, `notes`) e coleções desconhecidas: leitura e escrita negadas.
+O total mensal depende do uso; nenhuma consulta faz varredura completa de `sessions`.
 
-As permissões operacionais por operação serão definidas no PROMPT 07B, sempre condicionadas a
-`monitors/{uid}.active == true`, com validação de campos, autoria e transições de estado.
+## 6. Segurança
 
-## 6. Pendências para o PROMPT 07B
+`firestore.rules` nega por padrão, exige `monitors/{uid}.active == true` para qualquer operação
+operacional e valida campos, autoria, transições de estado e operações atômicas com
+`getAfter()`/`existsAfter()`. Consulte o próprio arquivo para o texto integral. Nenhum cliente
+cria/edita autorizações, computadores, chaves fora das transações previstas ou sessões
+encerradas.
 
-- Implementar `firestoreLabRepository` com transações e listeners em tempo real.
-- Definir e publicar os índices compostos após as consultas reais.
-- Regras operacionais completas e testes de integração no emulador.
-- Migração dos dados em memória e semeadura única dos 39 computadores.
-- Política de retenção e exportação nominal (LGPD) com a coordenação.
+## 7. Limitações conhecidas
+
+- O client SDK não lê o horário do servidor dentro da transação. Por isso `durationSeconds` e
+  `totalSeconds` são consolidados logo após o commit, a partir do documento confirmado; se essa
+  consolidação falhar, a sessão já está encerrada com horários do servidor e a duração continua
+  correta na leitura, mas o total agregado pode ficar defasado até um novo fechamento.
+- O histórico individual é carregado com limite de 100 sessões mais recentes; paginação por
+  cursor fica para uma etapa futura se o volume exigir.
+- Não há exclusão de pessoas, sessões ou eventos, conforme o escopo.

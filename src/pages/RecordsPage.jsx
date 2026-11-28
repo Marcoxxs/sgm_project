@@ -1,6 +1,6 @@
 import { useState, useSyncExternalStore } from "react";
 import {
-  Box, Button, Card, InputAdornment, Link, Stack, Table, TableBody, TableCell,
+  Alert, Box, Button, Card, InputAdornment, Link, Stack, Table, TableBody, TableCell,
   TableContainer, TableHead, TablePagination, TableRow, TextField, Typography,
 } from "@mui/material";
 import SearchOutlined from "@mui/icons-material/SearchOutlined";
@@ -24,7 +24,7 @@ const accessOptions = [
 const columns = ["Nome", "Matrícula/Código", "Laboratório", "Computador", "Último acesso", "Tempo total"];
 
 export default function RecordsPage({ repository }) {
-  useSyncExternalStore(repository.subscribe, repository.getSnapshot);
+  const { status, error } = useSyncExternalStore(repository.subscribe, repository.getSnapshot);
   const [draft, setDraft] = useState(emptyFilters);
   const [filters, setFilters] = useState(emptyFilters);
   const [page, setPage] = useState(0);
@@ -55,9 +55,12 @@ export default function RecordsPage({ repository }) {
     setPage(0);
   }
 
-  const emptyMessage = totalPeople === 0
-    ? "Nenhuma pessoa cadastrada."
-    : "Nenhuma pessoa encontrada para os filtros selecionados.";
+  const loading = status === "loading";
+  const emptyMessage = loading
+    ? "Carregando os cadastros do Cloud Firestore..."
+    : totalPeople === 0
+      ? "Nenhuma pessoa cadastrada."
+      : "Nenhuma pessoa encontrada para os filtros selecionados.";
 
   return (
     <Stack spacing={3}>
@@ -65,6 +68,14 @@ export default function RecordsPage({ repository }) {
         title="Registros de Acesso"
         description="Consulte as pessoas cadastradas e o histórico de utilização dos laboratórios."
       />
+      {status === "error" && (
+        <Alert
+          severity="error"
+          action={repository.retry ? <Button color="inherit" size="small" onClick={() => repository.retry()}>Tentar novamente</Button> : undefined}
+        >
+          {error}
+        </Alert>
+      )}
       <Card>
         <Stack component="form" noValidate onSubmit={applyFilters} spacing={2} sx={{ p: { xs: 2, sm: 3 } }}>
           <Box
@@ -140,13 +151,15 @@ export default function RecordsPage({ repository }) {
                     <Stack spacing={1} alignItems="center" textAlign="center">
                       <Typography sx={{ fontWeight: 700 }}>{emptyMessage}</Typography>
                       <Typography variant="body2" color="text.secondary">
-                        {totalPeople === 0
+                        {loading
+                          ? "A listagem é atualizada automaticamente quando a conexão é restabelecida."
+                          : totalPeople === 0
                           ? "Cadastre alunos e visitantes para começar a registrar acessos."
                           : filtersActive
                             ? "Ajuste a busca ou o curso e tente novamente."
                             : "Ajuste os filtros e tente novamente."}
                       </Typography>
-                      {totalPeople === 0 && (
+                      {!loading && totalPeople === 0 && (
                         <Button component={RouterLink} to="/cadastros" variant="outlined">Ir para Cadastros</Button>
                       )}
                     </Stack>
