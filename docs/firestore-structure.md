@@ -158,11 +158,12 @@ da pessoa muda.
 
 ## 6. Índices
 
-`firestore.indexes.json` declara o único composto necessário:
+`firestore.indexes.json` declara os índices compostos abaixo.
 
 | Coleção | Campos | Uso |
 | --- | --- | --- |
 | `sessions` | `personId` ASC, `startedAt` DESC | Histórico individual (primeira página, páginas seguintes e varredura de totais) |
+| `sessions` | `endedAt` ASC, `startedAt` ASC | Sessões anteriores que atravessam o início do período analítico. Publicação pendente (§10). |
 
 As demais consultas são de campo único (automáticas): `sessions.status == active`,
 `people` (coleção pequena), `computers` (39 documentos), `counters/visitorCode`.
@@ -180,8 +181,8 @@ As demais consultas são de campo único (automáticas): `sessions.status == act
 | Abrir detalhes de uma pessoa | 1 pessoa + 25 sessões + `count()` + até 15.001 leituras de sessões (cálculo e detecção de excesso) | 0 |
 
 O encerramento deixou de ter a segunda operação de consolidação: menos leituras e gravações e
-nenhuma janela de inconsistência. A varredura de totais é a única leitura proporcional ao
-histórico e acontece apenas na página de detalhes da pessoa aberta.
+nenhuma janela de inconsistência. A varredura de totais individuais ocorre apenas na página
+de detalhes da pessoa aberta.
 
 ## 8. Segurança
 
@@ -218,3 +219,70 @@ ao mesmo documento e estado. Os inícios legítimos de aluno e visitante são te
 - Não há exclusão de pessoas, sessões ou eventos, conforme o escopo.
 - `accessCount` reflete a contagem de sessões (inclusive em andamento), não um contador
   persistido.
+
+
+## 10. Análise de utilização — etapa 08A
+
+O domínio em `src/domain/analytics` recebe filtros e sessões e produz um único objeto de
+indicadores para Dashboard e PDF. O repositório `createFirestoreAnalyticsRepository().load(filters)`
+lê o Firestore com a sessão autenticada e aplica o domínio. Os dados continuam protegidos
+pelas regras de leitura de `sessions` para monitores ativos.
+
+### Filtros e calendário
+
+- `period` recebe `{ kind, date }` para `week`, `month` e `semester`, ou
+  `{ kind: "custom", startDate, endDate }`. As datas seguem `AAAA-MM-DD`.
+  A semana começa na segunda-feira, o mês é civil e a data final personalizada é inclusiva
+  na entrada. Os cálculos usam a meia-noite de Fortaleza e o fim exclusivo do dia seguinte.
+  As faixas de relógio seguem o calendário contemporâneo de `America/Fortaleza`, sem
+  transições de horário de verão no histórico operacional do SGMLab.
+- `labId` e `course` são opcionais. O curso vem de `personAcademicSnapshot.course`.
+  Uma sessão sem esse campo conta em relatórios sem filtro de curso.
+- `usageShift` seleciona um turno configurado por horário de utilização. `timeRange`
+  recebe `{ start, end }` em `HH:mm`. Ambas as faixas são recorrentes por dia local e
+  sua interseção é aplicada. Um fim anterior ao início cruza a meia-noite. `24:00`
+  pode ser usado como limite final.
+- `analyticsCalendar` centraliza `usageShifts`, um mapa de turnos para faixas de horas,
+  e `semesters`, uma lista de períodos com `startDate` e `endDate` inclusivos.
+  Os dois continuam vazios até a confirmação institucional. O repositório aceita essa
+  configuração explicitamente e sinaliza turno ou semestre solicitado sem configuração.
+
+### Metodologia e resultados
+
+A contagem de acessos, os usuários distintos e as distribuições por dia e laboratório
+usam o início da sessão. A duração usa o trecho encerrado que intersecta o período e as
+faixas de relógio, inclusive quando a sessão começou antes do recorte. A média divide
+esse total pelas sessões distintas com duração positiva no recorte. A unidade é
+milissegundos e o arredondamento fica a cargo da apresentação. Em caso de denominador
+zero, a média e os percentuais de acesso são zero.
+
+O tempo de utilização é distribuído pelas 24 horas locais. As séries semanais e mensais
+incluem períodos vazios e distribuem os acessos pelo início e o tempo pelo trecho em cada
+grupo. O ranking traz até cinco computadores por tempo, com desempate por ID do
+laboratório e número do PC. Não há métrica de ocupação. O motor deduplica pelo ID da
+sessão e prioriza a versão encerrada com duração válida.
+
+### Consultas e estados
+
+1. `startedAt >= início` e `startedAt < fim`, ordenados por `startedAt ASC`.
+   Usa o índice automático de campo único.
+2. `endedAt > início` e `startedAt < início`, ordenados por `endedAt ASC` e
+   `startedAt ASC`. Recupera sobreposições anteriores sem ler documentos que não
+   possam contribuir com tempo no período. Requer índice composto na coleção
+   `sessions`, escopo `COLLECTION`, campos `endedAt ASCENDING` e
+   `startedAt ASCENDING`. A definição está no repositório e a publicação aguarda
+   autorização. O emulador valida consultas e permissões, mas não confirma a
+   disponibilidade desse índice no Firebase real.
+
+As duas consultas têm conjuntos disjuntos por `startedAt` e usam leituras do servidor,
+páginas de até 250 documentos e cursor pela última referência de snapshot. O limite
+combinado é de 15.000 documentos mais uma leitura para detectar excesso. Curso,
+laboratório e faixas horárias são aplicados em memória. Períodos amplos podem atingir
+o limite mesmo com esses filtros. As páginas são leituras separadas e podem observar
+mudanças concorrentes, como o encerramento de uma sessão durante a consulta.
+
+`load(filters, { onStateChange })` emite `loading` e o estado final. A promessa também
+retorna o estado final. `ready` e `empty` incluem `analytics`. `empty` significa zero
+acessos e zero duração após aplicar os filtros. `incomplete` informa o limite excedido,
+e `error` informa o código da falha, incluindo `permission-denied` e
+`failed-precondition`. Esses dois estados não incluem indicadores.

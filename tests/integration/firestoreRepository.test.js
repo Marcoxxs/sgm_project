@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { initializeTestEnvironment } from "@firebase/rules-unit-testing";
 import { collection, doc, getDocs, Timestamp, writeBatch } from "firebase/firestore";
 import { createComputers } from "../../src/domain/sessions/labs";
+import { createFirestoreAnalyticsRepository } from "../../src/services/repositories/firestoreAnalyticsRepository";
 import { createFirestoreLabRepository } from "../../src/services/repositories/firestoreLabRepository";
 
 const [emulatorHost, emulatorPort] = (process.env.FIRESTORE_EMULATOR_HOST ?? "127.0.0.1:8080").split(":");
@@ -478,5 +479,74 @@ describe("falhas de conexão e autorização", () => {
     cleanups.push(inactive.subscribe(() => {}));
     await waitFor(() => inactive.getSnapshot().status === "error", "monitor inativo deveria falhar");
     await expect(inactive.startSession("delta_01", "pessoa")).rejects.toThrow();
+  });
+});
+
+describe("consultas de utilização em Firestore", () => {
+  const filters = { period: { kind: "custom", startDate: "2026-12-01", endDate: "2026-12-01" } };
+  const hour = 3_600_000;
+  const timestamp = (value) => Timestamp.fromMillis(Date.parse(`${value}-03:00`));
+
+  function analyticsRepository(uid, options) {
+    const context = uid ? environment.authenticatedContext(uid) : environment.unauthenticatedContext();
+    return createFirestoreAnalyticsRepository({ firestore: context.firestore(), ...options });
+  }
+
+  async function setupSessions() {
+    await environment.withSecurityRulesDisabled(async (context) => {
+      const db = context.firestore();
+      const batch = writeBatch(db);
+      const put = (id, start, end, fields) => batch.set(doc(db, "sessions", id), {
+        personId: "p1", labId: "delta", pcNumber: 1, status: end ? "closed" : "active",
+        personAcademicSnapshot: { course: "curso-no-acesso" },
+        startedAt: timestamp(start), endedAt: end ? timestamp(end) : null,
+        ...fields,
+      });
+      put("before-overlap", "2026-11-30T23:00", "2026-12-01T01:00");
+      put("ends-at-start", "2026-11-30T23:00", "2026-12-01T00:00");
+      put("before-active", "2026-11-28T10:00", null);
+      put("exact-start", "2026-12-01T00:00", "2026-12-01T01:00");
+      put("same-start", "2026-12-01T00:00", null, { personId: "p2" });
+      put("at-end", "2026-12-02T00:00", "2026-12-02T01:00");
+      await batch.commit();
+    });
+  }
+
+  it("diferencia carregamento, vazio e filtros institucionais pendentes", async () => {
+    const repository = analyticsRepository("monitor-a");
+    const states = [];
+    const result = await repository.load(filters, { onStateChange: (state) => states.push(state.status) });
+    expect(states).toEqual(["loading", "empty"]);
+    expect(result).toMatchObject({
+      status: "empty", analytics: { accessCount: 0, totalMilliseconds: 0, averageMilliseconds: 0 },
+    });
+    await expect(repository.load({ ...filters, usageShift: "manha" }))
+      .resolves.toMatchObject({ status: "error", code: "invalid-filters" });
+  });
+
+  it("pagina empates de timestamp e inclui somente sobreposições positivas antes do período", async () => {
+    await setupSessions();
+    const repository = analyticsRepository("monitor-a", { pageSize: 1, maxSessions: 3 });
+    const result = await repository.load({ ...filters, course: "curso-no-acesso", labId: "delta" });
+    expect(result).toMatchObject({
+      status: "ready",
+      analytics: {
+        accessCount: 2, distinctPersonCount: 2, durationSessionCount: 2,
+        totalMilliseconds: 2 * hour, averageMilliseconds: hour,
+      },
+    });
+    await expect(repository.load({ ...filters, course: "outro-curso" }))
+      .resolves.toMatchObject({ status: "empty", analytics: { accessCount: 0, totalMilliseconds: 0 } });
+  });
+
+  it("expõe o limite excedido sem devolver estatísticas parciais", async () => {
+    await setupSessions();
+    const repository = analyticsRepository("monitor-a", { pageSize: 1, maxSessions: 2 });
+    await expect(repository.load(filters)).resolves.toEqual({ status: "incomplete", maxSessions: 2 });
+  });
+
+  it.each([null, "monitor-inativo", "usuario-sem-monitor"])("recusa consulta de %s", async (uid) => {
+    await expect(analyticsRepository(uid).load(filters))
+      .resolves.toEqual({ status: "error", code: "permission-denied" });
   });
 });
