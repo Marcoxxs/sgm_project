@@ -136,6 +136,8 @@ export default function PersonDetailsPage({ repository }) {
   const student = person.type === "student";
   const history = usage?.history ?? [];
   const pageHistory = history.slice(page * rowsPerPage, page * rowsPerPage + rowsPerPage);
+  const historyPending = usage?.historyReady === false;
+  const totalsPlaceholder = usage?.totalsStatus === "error" ? "Indisponível" : "…";
   const durationLimitExceeded = usage?.totalsStatus === "limit-exceeded";
   const hasMoreHistory = repository.hasMorePersonHistory?.(personId) ?? false;
   const loadingMoreHistory = repository.isLoadingPersonHistory?.(personId) ?? false;
@@ -198,7 +200,6 @@ export default function PersonDetailsPage({ repository }) {
         description="Dados cadastrais, totais de utilização e histórico de acessos."
       />
       {syncStatus === "error" && <Alert severity="error">{syncError}</Alert>}
-      {historyError && <Alert severity="error">{historyError}</Alert>}
 
       <Card>
         <Stack spacing={2.5} sx={{ p: { xs: 2, sm: 3 } }}>
@@ -308,14 +309,14 @@ export default function PersonDetailsPage({ repository }) {
           <Stack direction={{ xs: "column", sm: "row" }} spacing={{ xs: 1.5, sm: 5 }}>
             <Box>
               <Typography variant="body2" color="text.secondary">Total de acessos</Typography>
-              <Typography variant="h2">{usage?.accessCount ?? "…"}</Typography>
+              <Typography variant="h2">{usage?.accessCount ?? totalsPlaceholder}</Typography>
             </Box>
             <Box>
               <Typography variant="body2" color="text.secondary">Tempo total acumulado</Typography>
               <Typography variant="h2">
                 {usage?.totalSeconds != null
                   ? formatDuration(usage.totalSeconds)
-                  : durationLimitExceeded ? "Indisponível" : "…"}
+                  : durationLimitExceeded ? "Indisponível" : totalsPlaceholder}
               </Typography>
             </Box>
           </Stack>
@@ -341,9 +342,15 @@ export default function PersonDetailsPage({ repository }) {
             <Typography component="h2" variant="h2">Histórico de utilização</Typography>
             <Typography variant="body2" color="text.secondary">Sessões mais recentes primeiro.</Typography>
           </Box>
-          {history.length === 0 ? (
-            <Alert severity="info">Esta pessoa ainda não possui acessos registrados.</Alert>
-          ) : (
+          {historyError && <Alert severity="error">{historyError}</Alert>}
+          {history.length === 0 && !historyError && (
+            <Alert severity="info">
+              {historyPending
+                ? "Carregando histórico de utilização..."
+                : "Esta pessoa ainda não possui acessos registrados."}
+            </Alert>
+          )}
+          {history.length > 0 && (
             <>
               <TableContainer>
                 <Table aria-label="Histórico de utilização" sx={{ minWidth: 760 }}>
@@ -397,7 +404,7 @@ export default function PersonDetailsPage({ repository }) {
                   >
                     {loadingMoreHistory ? "Carregando..." : "Carregar mais sessões"}
                   </Button>
-                ) : (
+                ) : !historyError && (
                   <Typography variant="body2" color="text.secondary">
                     Todas as sessões desta pessoa foram carregadas.
                   </Typography>

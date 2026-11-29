@@ -212,6 +212,33 @@ test("abre os detalhes com identificação, dados acadêmicos e histórico indiv
   expect(container.textContent).toContain("1h 30min");
 });
 
+test.each([
+  ["carregando", false, "", "Carregando histórico de utilização..."],
+  ["vazio confirmado", true, "", "Esta pessoa ainda não possui acessos registrados."],
+  ["leitura recusada", false, "O Firestore recusou a leitura dos dados.", "O Firestore recusou a leitura dos dados."],
+  ["pré-condição", false, "Verifique se os índices necessários estão ativos.", "Verifique se os índices necessários estão ativos."],
+])("distingue o histórico %s nos detalhes", (_, historyReady, error, expected) => {
+  const { repository, ana } = buildRepository();
+  openRoute(`/registros/${ana.id}`, {
+    ...repository,
+    getPersonHistoryError: () => error,
+    getPersonUsage: () => ({
+      history: [],
+      historyReady,
+      accessCount: historyReady ? 0 : null,
+      totalSeconds: historyReady ? 0 : null,
+      totalsStatus: error ? "error" : historyReady ? "ready" : "loading",
+      totalsError: error ? "Não foi possível recuperar os totais." : "",
+    }),
+  });
+
+  expect(container.textContent).toContain(expected);
+  expect(container.textContent.includes("Esta pessoa ainda não possui acessos registrados.")).toBe(historyReady);
+  expect(container.textContent.includes("Carregando histórico de utilização...")).toBe(!historyReady && !error);
+  expect([...container.querySelectorAll("h2")].filter((heading) => heading.textContent === "Indisponível"))
+    .toHaveLength(error ? 2 : 0);
+});
+
 test("explica o limite do tempo acumulado e mantém a contagem e o histórico", () => {
   const { repository, ana } = buildRepository();
   const getUsage = repository.getPersonUsage;

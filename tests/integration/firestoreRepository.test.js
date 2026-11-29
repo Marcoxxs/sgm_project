@@ -266,6 +266,36 @@ describe("sessões e manutenção", () => {
     expect(usage.totalSeconds).toBe(Math.floor((session.endedAt - session.startedAt) / 1000));
   });
 
+  it("publica novos snapshots ao abrir o histórico e os totais de uma sessão já encerrada", async () => {
+    const repository = await openRepository();
+    const person = await repository.createPerson(studentDraft());
+    await repository.startSession("delta_01", person.id);
+    await repository.endSession("delta_01");
+    await waitFor(() => repository.getPersonById(person.id)?.lastSessionId
+      && repository.getSnapshot().sessions.length === 0);
+
+    // Mesmo contrato de useSyncExternalStore: a notificação só provoca leitura
+    // dos detalhes quando getSnapshot devolve uma referência diferente.
+    let snapshot = repository.getSnapshot();
+    let visibleUsage = repository.getPersonUsage(person.id);
+    cleanups.push(repository.subscribe(() => {
+      const next = repository.getSnapshot();
+      if (Object.is(next, snapshot)) return;
+      snapshot = next;
+      visibleUsage = repository.getPersonUsage(person.id);
+    }));
+    cleanups.push(repository.watchPersonHistory(person.id));
+
+    expect(visibleUsage).toMatchObject({ historyReady: false, totalsStatus: "loading" });
+    await waitFor(() => visibleUsage.history[0]?.status === "closed"
+      && visibleUsage.totalsStatus === "ready", "os detalhes não atualizaram após as consultas");
+    expect(visibleUsage).toMatchObject({ historyReady: true, accessCount: 1 });
+    const [session] = visibleUsage.history;
+    expect(session.personId).toBe(person.id);
+    expect(visibleUsage.totalSeconds).toBe(Math.floor((session.endedAt - session.startedAt) / 1000));
+    expect(repository.getSnapshot()).toBe(snapshot);
+  });
+
   it("encerra em um único commit, sem duplicar duração em tentativas repetidas", async () => {
     const repository = await openRepository();
     const person = await repository.createPerson(studentDraft());

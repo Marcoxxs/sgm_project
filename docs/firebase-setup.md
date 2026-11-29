@@ -142,6 +142,17 @@ Sem os campos legados que bloqueiam operações, a limpeza é dispensável.
     `maintenanceEvents` com o mesmo ID gravado em `computers/{id}.lastMaintenanceEventId`.
 12. Somente depois dessas verificações remova os dados sintéticos do ambiente real, se houver.
 
+### 4.1 Validação funcional da etapa 07B.3
+
+A validação manual no Firebase real confirmou que a tela de detalhes individuais exibe
+corretamente o total de acessos, o tempo acumulado e o histórico de utilização para
+pessoas com sessões já registradas.
+
+O repositório passou a publicar um novo snapshot ao notificar mudanças no histórico
+e nos totais, permitindo que o React atualize a tela após as consultas. A interface
+distingue o carregamento inicial, o histórico vazio confirmado pelo servidor e as falhas
+de leitura. A correção dispensou mudanças nas regras e no índice composto de sessões.
+
 ## 5. Emulador local e testes de regras
 
 Requisitos: Java 21+ e as dependências de desenvolvimento instaladas.

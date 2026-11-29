@@ -1,5 +1,5 @@
 import {
-  collection, doc, getCountFromServer, getDoc, getDocs, getDocsFromServer, limit, onSnapshot,
+  collection, doc, getCountFromServer, getDoc, getDocsFromServer, limit, onSnapshot,
   orderBy, query, runTransaction, serverTimestamp, startAfter, where,
 } from "firebase/firestore";
 import { academicCatalog } from "../../domain/people/academicCatalog";
@@ -72,6 +72,13 @@ function syncErrorMessage(error) {
     return "Sem conexão com o Cloud Firestore. Os dados podem estar desatualizados.";
   }
   return SYNC_ERROR_MESSAGE;
+}
+
+function sessionQueryErrorMessage(error) {
+  if (error?.code === "failed-precondition") {
+    return "O Firestore não pôde executar a consulta de sessões. Verifique se os índices necessários estão ativos.";
+  }
+  return syncErrorMessage(error);
 }
 
 function mapPerson(id, data) {
@@ -185,10 +192,11 @@ export function createFirestoreLabRepository({ firestore, auth } = {}) {
       people: [...people.values()].sort(sortByName),
       sessions: [...activeSessions.values()].sort(sortByStart),
     };
-    snapshot = createSnapshot(state);
   }
 
   function notify() {
+    // O React só relê os dados auxiliares quando o snapshot muda de referência.
+    snapshot = createSnapshot(state);
     listeners.forEach((listener) => listener());
   }
 
@@ -261,6 +269,7 @@ export function createFirestoreLabRepository({ firestore, auth } = {}) {
     if (started) return;
     started = true;
     rebuildState({ status: "loading", error: "" });
+    snapshot = createSnapshot(state);
     startListeners();
   }
 
@@ -442,6 +451,7 @@ export function createFirestoreLabRepository({ firestore, auth } = {}) {
       return {
         person,
         history,
+        historyReady: entry?.ready === true,
         lastSession: history[0] ?? summarizePersonRecord(person).lastSession,
         accessCount: totals?.count ?? null,
         totalSeconds: totals?.totalSeconds ?? null,
@@ -467,6 +477,7 @@ export function createFirestoreLabRepository({ firestore, auth } = {}) {
       const { db } = services();
       const entry = {
         sessions: [],
+        ready: false,
         cursor: null,
         hasMore: false,
         loadedBeyondFirst: false,
@@ -483,7 +494,10 @@ export function createFirestoreLabRepository({ firestore, auth } = {}) {
         where("personId", "==", personId),
         orderBy("startedAt", "desc"),
         limit(HISTORY_PAGE_SIZE),
-      ), (result) => {
+      ), { includeMetadataChanges: true }, (result) => {
+        // Uma resposta inicial do cache não confirma que a pessoa não tem sessões.
+        if (!entry.ready && result.metadata.fromCache) return;
+        entry.ready = true;
         entry.sessions = mergeSessions(
           entry.sessions,
           result.docs.map((document) => mapSession(document.id, document.data())),
@@ -503,7 +517,7 @@ export function createFirestoreLabRepository({ firestore, auth } = {}) {
           refreshPersonTotals(personId, entry);
         }
       }, (error) => {
-        historyErrors.set(personId, syncErrorMessage(error));
+        historyErrors.set(personId, sessionQueryErrorMessage(error));
         notify();
       });
       refreshPersonTotals(personId, entry);
@@ -755,7 +769,7 @@ export function createFirestoreLabRepository({ firestore, auth } = {}) {
       } catch (error) {
         if (!historyWatches.has(personId) || entry.generation !== generation) return;
         personTotals.set(personId, {
-          status: "error", count: null, totalSeconds: null, error: syncErrorMessage(error),
+          status: "error", count: null, totalSeconds: null, error: sessionQueryErrorMessage(error),
         });
         notify();
       }
@@ -769,13 +783,14 @@ export function createFirestoreLabRepository({ firestore, auth } = {}) {
     notify();
     try {
       const { db } = services();
-      const result = await getDocs(query(
+      const result = await getDocsFromServer(query(
         collection(db, SESSIONS),
         where("personId", "==", personId),
         orderBy("startedAt", "desc"),
         startAfter(entry.cursor),
         limit(HISTORY_PAGE_SIZE),
       ));
+      if (historyWatches.get(personId) !== entry) return;
       entry.sessions = mergeSessions(
         entry.sessions,
         result.docs.map((document) => mapSession(document.id, document.data())),
@@ -786,10 +801,12 @@ export function createFirestoreLabRepository({ firestore, auth } = {}) {
       histories.set(personId, Object.freeze(entry.sessions));
       historyErrors.delete(personId);
     } catch (error) {
-      historyErrors.set(personId, syncErrorMessage(error));
+      if (historyWatches.get(personId) === entry) {
+        historyErrors.set(personId, sessionQueryErrorMessage(error));
+      }
     } finally {
       entry.loading = false;
-      notify();
+      if (historyWatches.get(personId) === entry) notify();
     }
   }
 
