@@ -1,0 +1,47 @@
+import { drawText, rectangle } from "./drawing";
+import { drawTable } from "./table";
+import { palette, paper } from "./theme";
+
+export function composeCover(document, fonts, metadata) {
+  const page = document.addPage(paper.size);
+  const text = (value, top, style = {}) => drawText(page, value, {
+    top, font: fonts.regular, color: palette.white, ...style,
+  });
+
+  rectangle(page, 0, 0, paper.width, paper.height, palette.navy);
+  rectangle(page, 0, 0, paper.width, 9, palette.blue);
+  text(metadata.institution, 67, { font: fonts.bold, size: 15 });
+  text(metadata.campus, 92, { size: 12 });
+
+  if (metadata.synthetic) {
+    rectangle(page, paper.margin, 139, 242, 30, palette.soft);
+    text("DEMONSTRAÇÃO · DADOS SINTÉTICOS", 147, {
+      x: paper.margin + 10, font: fonts.bold, size: 10, color: palette.navy,
+    });
+  }
+
+  text(metadata.system, 227, { font: fonts.bold, size: 45, lineHeight: 49 });
+  text(metadata.systemName, 293, { size: 14, lineHeight: 19 });
+  rectangle(page, paper.margin, 368, 54, 4, palette.blue);
+  text(metadata.title, 397, { font: fonts.bold, size: 34, lineHeight: 39, width: 410 });
+
+  rectangle(page, paper.margin, 634, paper.contentWidth, 1, palette.blue);
+  text("Período analisado", 655, { font: fonts.bold, size: 11 });
+  text(metadata.period, 676, { size: 14 });
+  text("Emissão · Horário de Fortaleza", 718, { font: fonts.bold, size: 11 });
+  text(metadata.issueLabel, 739, { size: 12 });
+}
+
+export function composeScope(flow, fonts, { metadata, status }) {
+  flow.heading("Escopo do relatório");
+  flow.text(`Período analisado de ${metadata.period}.`);
+  if (status === "empty") flow.text("Não houve acessos iniciados nem tempo de utilização no recorte aplicado.");
+  drawTable(flow, fonts, [{ label: "Filtro", weight: 2 }, { label: "Recorte aplicado", weight: 5 }], [
+    ["Período", metadata.filters.period],
+    ["Curso", metadata.filters.course],
+    ["Laboratório", metadata.filters.lab],
+    ["Turno de utilização", metadata.filters.shift],
+    ["Intervalo de horários", metadata.filters.hours],
+  ]);
+  flow.text(`Fuso de referência ${metadata.timeZone}.`, { color: palette.muted, size: 10 });
+}
