@@ -4,11 +4,20 @@ export const DAY = 86_400_000;
 export const MINUTE = 60_000;
 export const ANALYTICS_TIME_ZONE = "America/Fortaleza";
 
-// Configuração institucional da análise. Ambos os limites aguardam definição.
+// Convenções analíticas do SGMLab.
 export const analyticsCalendar = Object.freeze({
-  semesters: Object.freeze([]),
-  usageShifts: Object.freeze({}),
+  semesterStartMonths: Object.freeze([1, 7]),
+  usageShifts: Object.freeze({
+    manha: Object.freeze({ label: "Manhã", start: "06:00", end: "12:00" }),
+    tarde: Object.freeze({ label: "Tarde", start: "12:00", end: "18:00" }),
+    noite: Object.freeze({ label: "Noite", start: "18:00", end: "00:00" }),
+  }),
 });
+
+export function semesterDate(year, semester) {
+  const month = analyticsCalendar.semesterStartMonths[semester - 1];
+  return `${year}-${String(month).padStart(2, "0")}-01`;
+}
 
 const localDate = new Intl.DateTimeFormat("sv-SE", {
   timeZone: ANALYTICS_TIME_ZONE, year: "numeric", month: "2-digit", day: "2-digit",
@@ -61,8 +70,12 @@ function dateRange({ startDate, endDate }) {
   return [start, end];
 }
 
-function semesterBounds(day, semesters) {
-  const matches = (semesters ?? []).map(dateRange).filter(([start, end]) => day >= start && day < end);
+function semesterBounds(day, calendar) {
+  const year = dateKey(day).slice(0, 4);
+  const starts = analyticsCalendar.semesterStartMonths.map((_, index) => parseDate(semesterDate(year, index + 1)));
+  const civilBounds = [[starts[0], starts[1]], [starts[1], monthStart(starts[0], 12)]];
+  const bounds = calendar.semesters?.map(dateRange) ?? civilBounds;
+  const matches = bounds.filter(([start, end]) => day >= start && day < end);
   if (matches.length !== 1) {
     throw new RangeError("Configure um único semestre institucional que inclua a data selecionada.");
   }
@@ -76,7 +89,7 @@ function periodBounds(period, calendar) {
   switch (period.kind) {
     case "week": return [weekStart(day), weekStart(day) + 7 * DAY];
     case "month": return [monthStart(day), monthStart(day, 1)];
-    case "semester": return semesterBounds(day, calendar.semesters);
+    case "semester": return semesterBounds(day, calendar);
     default: throw new RangeError("Selecione um tipo de período válido.");
   }
 }
@@ -105,7 +118,7 @@ export function prepareAnalyticsFilters({ period, course, labId, usageShift, tim
   const shift = usageShift && Object.hasOwn(calendar.usageShifts ?? {}, usageShift)
     ? calendar.usageShifts[usageShift] : null;
   if (usageShift && !shift) {
-    throw new RangeError("Configure os horários institucionais do turno de utilização selecionado.");
+    throw new RangeError("Selecione um turno de utilização válido.");
   }
 
   const times = dailyRanges(timeRange);

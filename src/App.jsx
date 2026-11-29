@@ -10,6 +10,7 @@ import theme from "./theme";
 
 export default function App({
   repository,
+  analyticsRepository,
   authService = firebaseAuthService,
 }) {
   // Em produção a persistência é sempre o Cloud Firestore. O repositório em
@@ -24,7 +25,7 @@ export default function App({
     <ThemeProvider theme={theme}>
       <CssBaseline />
       <AuthProvider authService={authService}>
-        <AppRoutes repository={activeRepository} />
+        <AppRoutes repository={activeRepository} analyticsRepository={analyticsRepository} />
       </AuthProvider>
     </ThemeProvider>
   );

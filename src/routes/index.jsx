@@ -1,6 +1,7 @@
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import RequireAuth from "../auth/RequireAuth";
 import AppLayout from "../components/AppLayout";
+import DashboardPage from "../pages/DashboardPage";
 import LoginPage from "../pages/LoginPage";
 import PersonDetailsPage from "../pages/PersonDetailsPage";
 import RecordsPage from "../pages/RecordsPage";
@@ -9,9 +10,9 @@ import HomePage from "../pages/HomePage";
 import SectionPage from "../pages/SectionPage";
 import { navigation } from "./navigation";
 
-const implementedPaths = new Set(["/", "/cadastros", "/registros"]);
+const implementedPaths = new Set(["/", "/cadastros", "/registros", "/dashboard"]);
 
-export default function AppRoutes({ repository }) {
+export default function AppRoutes({ repository, analyticsRepository }) {
   return (
     <BrowserRouter basename={import.meta.env.BASE_URL}>
       <Routes>
@@ -26,6 +27,7 @@ export default function AppRoutes({ repository }) {
           <Route index element={<HomePage repository={repository} />} />
           <Route path="/cadastros" element={<RegistrationPage repository={repository} />} />
           <Route path="/registros" element={<RecordsPage repository={repository} />} />
+          <Route path="/dashboard" element={<DashboardPage repository={analyticsRepository} />} />
           <Route path="/registros/:personId" element={<PersonDetailsPage repository={repository} />} />
           {navigation.filter(({ path }) => !implementedPaths.has(path)).map((section) => (
             <Route key={section.path} path={section.path} element={<SectionPage {...section} />} />

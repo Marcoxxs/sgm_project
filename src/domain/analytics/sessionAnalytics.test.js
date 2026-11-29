@@ -34,7 +34,6 @@ describe("calendário analítico", () => {
   it("usa as datas institucionais configuradas, inclusive na virada do ano", () => {
     const period = { kind: "semester", date: "2026-01-15" };
     const semester = { startDate: "2025-08-18", endDate: "2026-01-30" };
-    expect(() => prepareAnalyticsFilters({ period })).toThrow(/semestre institucional/);
     expect(prepareAnalyticsFilters({ period }, { semesters: [semester] })).toMatchObject({
       start: local("2025-08-18T00:00"), end: local("2026-01-31T00:00"),
     });
@@ -42,8 +41,19 @@ describe("calendário analítico", () => {
       .toThrow(/único semestre/);
   });
 
-  it("rejeita filtros inválidos e turno institucional sem configuração", () => {
-    expect(() => report([], { usageShift: "manha" })).toThrow(/turno de utilização/);
+  it.each([
+    ["2026-01-01", "2026-01-01", "2026-07-01"],
+    ["2026-06-30", "2026-01-01", "2026-07-01"],
+    ["2026-07-01", "2026-07-01", "2027-01-01"],
+    ["2026-12-31", "2026-07-01", "2027-01-01"],
+  ])("resolve o semestre civil da data %s", (date, start, end) => {
+    expect(prepareAnalyticsFilters({ period: { kind: "semester", date } })).toMatchObject({
+      start: local(`${start}T00:00`), end: local(`${end}T00:00`),
+    });
+  });
+
+  it("rejeita filtros inválidos e turno desconhecido", () => {
+    expect(() => report([], { usageShift: "madrugada" })).toThrow(/turno de utilização/);
     expect(() => report([], { period: custom("2026-02-30") })).toThrow(/data válida/);
     expect(() => report([], { period: custom("2026-12-02", "2026-12-01") })).toThrow(/data final/);
     expect(() => report([], { timeRange: { start: "07:00", end: "07:00" } })).toThrow(/horários válida/);
@@ -135,6 +145,21 @@ describe("indicadores de utilização", () => {
     expect(result.monthly.map(({ totalMilliseconds }) => totalMilliseconds)).toEqual([2 * HOUR, 2 * HOUR]);
   });
 
+  it("separa os turnos nas transições e preserva a madrugada no total geral", () => {
+    const sessions = [
+      session("midnight", "2026-11-30T00:00", "2026-11-30T06:00"),
+      session("morning", "2026-11-30T06:00", "2026-11-30T12:00"),
+      session("afternoon", "2026-11-30T12:00", "2026-11-30T18:00"),
+      session("night", "2026-11-30T18:00", "2026-12-01T00:00"),
+      session("cross-shift", "2026-11-30T11:00", "2026-11-30T13:00"),
+    ];
+    expect(report(sessions)).toMatchObject({ accessCount: 5, totalMilliseconds: 26 * HOUR });
+    expect(report(sessions).usageByHour[0].totalMilliseconds).toBe(HOUR);
+    expect(report(sessions, { usageShift: "manha" })).toMatchObject({ accessCount: 2, totalMilliseconds: 7 * HOUR });
+    expect(report(sessions, { usageShift: "tarde" })).toMatchObject({ accessCount: 1, totalMilliseconds: 7 * HOUR });
+    expect(report(sessions, { usageShift: "noite" })).toMatchObject({ accessCount: 1, totalMilliseconds: 6 * HOUR });
+  });
+
   it("descarta durações inválidas e deduplica sessões pelo ID", () => {
     const closed = session("a");
     const result = report([
@@ -178,5 +203,45 @@ describe("indicadores de utilização", () => {
       expect(grouping.reduce((sum, row) => sum + row.totalMilliseconds, 0)).toBe(result.totalMilliseconds);
     }
     expect(result.usageByHour.reduce((sum, row) => sum + row.totalMilliseconds, 0)).toBe(result.totalMilliseconds);
+  });
+});
+
+describe("agrupamento de instantes UTC em America/Fortaleza", () => {
+  const utcSessions = [
+    { id: "saturday", personId: "p1", labId: "delta", pcNumber: 1, status: "closed",
+      startedAt: Date.parse("2026-11-29T02:30:00Z"), endedAt: Date.parse("2026-11-29T03:30:00Z") },
+    { id: "sunday", personId: "p2", labId: "delta", pcNumber: 2, status: "closed",
+      startedAt: Date.parse("2026-11-29T03:30:00Z"), endedAt: Date.parse("2026-11-29T04:00:00Z") },
+  ];
+
+  it("agrupa 02h30 UTC no sábado às 23h30 e 03h30 UTC no domingo à 00h30", () => {
+    const result = report(utcSessions);
+    expect(result.accessByWeekday.slice(5)).toEqual([
+      { day: "sab", accessCount: 1 }, { day: "dom", accessCount: 1 },
+    ]);
+    expect(result.usageByHour.filter(({ totalMilliseconds }) => totalMilliseconds > 0)).toEqual([
+      { hour: 0, totalMilliseconds: HOUR }, { hour: 23, totalMilliseconds: HOUR / 2 },
+    ]);
+  });
+
+  it("recorta à meia-noite local e exclui acessos anteriores no dia seguinte", () => {
+    const period = custom("2026-11-29");
+    expect(prepareAnalyticsFilters({ period })).toMatchObject({
+      start: Date.parse("2026-11-29T03:00:00Z"), end: Date.parse("2026-11-30T03:00:00Z"),
+    });
+    expect(report(utcSessions, { period })).toMatchObject({
+      accessCount: 1, distinctPersonCount: 1, durationSessionCount: 2,
+      totalMilliseconds: HOUR, averageMilliseconds: HOUR / 2,
+    });
+  });
+
+  it("cruza a meia-noite na faixa personalizada e recorta a noite no limite local", () => {
+    const timeRange = { start: "23:45", end: "00:45" };
+    expect(report(utcSessions, { timeRange })).toMatchObject({
+      accessCount: 1, totalMilliseconds: HOUR, durationSessionCount: 2,
+    });
+    const night = report(utcSessions, { timeRange, usageShift: "noite" });
+    expect(night).toMatchObject({ accessCount: 0, totalMilliseconds: HOUR / 4, durationSessionCount: 1 });
+    expect(night.usageByHour[0].totalMilliseconds).toBe(0);
   });
 });

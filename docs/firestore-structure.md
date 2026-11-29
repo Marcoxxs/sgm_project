@@ -163,7 +163,7 @@ da pessoa muda.
 | Coleção | Campos | Uso |
 | --- | --- | --- |
 | `sessions` | `personId` ASC, `startedAt` DESC | Histórico individual (primeira página, páginas seguintes e varredura de totais) |
-| `sessions` | `endedAt` ASC, `startedAt` ASC | Sessões anteriores que atravessam o início do período analítico. Publicação pendente (§10). |
+| `sessions` | `endedAt` ASC, `startedAt` ASC | Sessões anteriores que atravessam o início do período analítico (§10). |
 
 As demais consultas são de campo único (automáticas): `sessions.status == active`,
 `people` (coleção pequena), `computers` (39 documentos), `counters/visitorCode`.
@@ -242,10 +242,11 @@ pelas regras de leitura de `sessions` para monitores ativos.
   recebe `{ start, end }` em `HH:mm`. Ambas as faixas são recorrentes por dia local e
   sua interseção é aplicada. Um fim anterior ao início cruza a meia-noite. `24:00`
   pode ser usado como limite final.
-- `analyticsCalendar` centraliza `usageShifts`, um mapa de turnos para faixas de horas,
-  e `semesters`, uma lista de períodos com `startDate` e `endDate` inclusivos.
-  Os dois continuam vazios até a confirmação institucional. O repositório aceita essa
-  configuração explicitamente e sinaliza turno ou semestre solicitado sem configuração.
+- `analyticsCalendar` centraliza os recortes analíticos do SGMLab. Os semestres são
+  janeiro a junho e julho a dezembro. Os turnos são manhã [06h, 12h), tarde [12h, 18h)
+  e noite [18h, 00h). A madrugada compõe a utilização geral com todos os turnos
+  selecionados, sujeita aos demais filtros. Esses cortes servem à análise. O calendário
+  acadêmico e os horários de funcionamento oficiais seguem critérios próprios.
 
 ### Metodologia e resultados
 
@@ -253,8 +254,14 @@ A contagem de acessos, os usuários distintos e as distribuições por dia e lab
 usam o início da sessão. A duração usa o trecho encerrado que intersecta o período e as
 faixas de relógio, inclusive quando a sessão começou antes do recorte. A média divide
 esse total pelas sessões distintas com duração positiva no recorte. A unidade é
-milissegundos e o arredondamento fica a cargo da apresentação. Em caso de denominador
+milissegundos, inclusive as frações recebidas do Firestore. Em caso de denominador
 zero, a média e os percentuais de acesso são zero.
+
+O Dashboard formata cada duração agregada para o segundo inteiro mais próximo. O
+formatador `formatAnalyticsDuration` também pode ser reutilizado nos relatórios PDF.
+O arredondamento é aplicado depois dos cálculos, de modo que a soma das durações
+exibidas por computador ou por faixa horária pode diferir ligeiramente do total exibido,
+mesmo quando os valores brutos coincidem.
 
 O tempo de utilização é distribuído pelas 24 horas locais. As séries semanais e mensais
 incluem períodos vazios e distribuem os acessos pelo início e o tempo pelo trecho em cada
@@ -286,3 +293,22 @@ retorna o estado final. `ready` e `empty` incluem `analytics`. `empty` significa
 acessos e zero duração após aplicar os filtros. `incomplete` informa o limite excedido,
 e `error` informa o código da falha, incluindo `permission-denied` e
 `failed-precondition`. Esses dois estados não incluem indicadores.
+
+### Validação das etapas 08B e 08B.1
+
+**Testes automatizados.** Na validação final da 08B.1, `npm test` aprovou 109 testes e
+`npm run test:rules` aprovou 66 testes no emulador. Os testes do Dashboard exercitam o
+período padrão, a aplicação e a limpeza dos filtros, os recortes semanais, semestrais
+e personalizados, o tratamento de filtros inválidos e a rejeição de respostas obsoletas.
+Os 20 testes do motor cobrem filtros combinados, limites dos turnos e semestres,
+madrugada e passagem pela meia-noite. Eles também passaram com o processo nos fusos
+`Asia/Tokyo` e `America/Los_Angeles`. Os testes do formatador cobrem o arredondamento
+de apresentação. O emulador confirmou que
+frações de milissegundo dos timestamps são preservadas ao dividir uma duração na
+meia-noite de Fortaleza.
+
+**Verificações manuais confirmadas.** O responsável pelo projeto aprovou visualmente
+o Dashboard e o refinamento da 08B.1. A conferência no Firebase real confirmou a
+consistência entre os indicadores do Dashboard e o histórico individual de utilização.
+Os casos específicos de filtro e de fronteiras temporais acima descrevem a cobertura
+automatizada.

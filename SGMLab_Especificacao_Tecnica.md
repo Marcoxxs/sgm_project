@@ -106,13 +106,13 @@ Colunas: **Nome | Matrícula | Laboratório | Computador | Último acesso**. Par
 
 ## 9. Dashboard — regras matemáticas
 
-**Filtros:** período (semana/mês/semestre/personalizado), curso, laboratório, turno de utilização e, em opções avançadas, faixa de horário. Botões Aplicar filtros e Limpar. Turno de utilização é definido pelo relógio da sessão, **não** pelo turno acadêmico do aluno. Definir e documentar horários exatos de manhã/tarde/noite antes da implementação.
+**Filtros:** período (semana/mês/semestre/personalizado), curso, laboratório, turno de utilização e, em opções avançadas, faixa de horário. Botões Filtrar e Limpar filtros. O turno de utilização segue o relógio local. As convenções analíticas do SGMLab são manhã [06h, 12h), tarde [12h, 18h) e noite [18h, 00h). A madrugada entra nos totais quando todos os turnos estão incluídos. Os semestres abrangem janeiro a junho e julho a dezembro. Essas convenções servem aos recortes analíticos. A definição dos horários oficiais de funcionamento continua pendente.
 
 **Regra de base:** cada acesso corresponde a uma sessão iniciada no recorte temporal e de horários que atende aos filtros. Usuários distintos são identificados por `personId` entre esses acessos. O filtro de curso usa o snapshot acadêmico da sessão. Sessões ativas podem contar como acessos. O tempo é calculado apenas para sessões encerradas com timestamps válidos e corresponde à interseção com as datas e os horários selecionados.
 
 **KPIs:** total de acessos, usuários distintos, tempo total de utilização e duração média no recorte. A média divide o tempo total recortado pela quantidade de sessões encerradas distintas que contribuíram com duração positiva. Uma sessão iniciada antes do período pode compor o tempo e a média mesmo quando sua entrada está fora da contagem de acessos. Com zero sessões contribuintes, a média é zero.
 
-A camada da etapa 08A, as consultas e as pendências do calendário institucional estão descritas na [estrutura do Firestore](docs/firestore-structure.md#10-análise-de-utilização--etapa-08a).
+A camada analítica, as consultas e as convenções do calendário estão descritas na [estrutura do Firestore](docs/firestore-structure.md#10-análise-de-utilização--etapa-08a).
 
 **Gráficos:** acessos por dia da semana (dia de início), distribuição de acessos por laboratório (contagens e percentuais), horários de maior movimento (horas de uso por faixa, calculadas por interseção), computadores mais utilizados (Top 5 por tempo acumulado, chave laboratório + PC). O gráfico mensal compara meses do intervalo selecionado, com contagem de sessões por mês; exibir quantidade de dias com operação registrada quando necessário para contextualizar diferenças.
 

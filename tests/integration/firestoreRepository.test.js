@@ -512,7 +512,7 @@ describe("consultas de utilização em Firestore", () => {
     });
   }
 
-  it("diferencia carregamento, vazio e filtros institucionais pendentes", async () => {
+  it("diferencia carregamento, vazio e filtros inválidos", async () => {
     const repository = analyticsRepository("monitor-a");
     const states = [];
     const result = await repository.load(filters, { onStateChange: (state) => states.push(state.status) });
@@ -520,7 +520,7 @@ describe("consultas de utilização em Firestore", () => {
     expect(result).toMatchObject({
       status: "empty", analytics: { accessCount: 0, totalMilliseconds: 0, averageMilliseconds: 0 },
     });
-    await expect(repository.load({ ...filters, usageShift: "manha" }))
+    await expect(repository.load({ ...filters, usageShift: "madrugada" }))
       .resolves.toMatchObject({ status: "error", code: "invalid-filters" });
   });
 
@@ -537,6 +537,35 @@ describe("consultas de utilização em Firestore", () => {
     });
     await expect(repository.load({ ...filters, course: "outro-curso" }))
       .resolves.toMatchObject({ status: "empty", analytics: { accessCount: 0, totalMilliseconds: 0 } });
+  });
+
+  it("preserva frações do Timestamp e divide a duração na meia-noite de Fortaleza", async () => {
+    const midnightSeconds = Date.parse("2026-11-29T03:00:00Z") / 1000;
+    await environment.withSecurityRulesDisabled(async (context) => {
+      const db = context.firestore();
+      const batch = writeBatch(db);
+      batch.set(doc(db, "sessions/midnight"), {
+        personId: "p1", labId: "delta", pcNumber: 8, status: "closed",
+        startedAt: new Timestamp(midnightSeconds - 1, 750_250_000),
+        endedAt: new Timestamp(midnightSeconds, 250_750_000),
+      });
+      await batch.commit();
+    });
+
+    const repository = analyticsRepository("monitor-a");
+    const november = { period: { kind: "month", date: "2026-11-29" } };
+    const { status, analytics } = await repository.load(november);
+    expect(status).toBe("ready");
+    expect(analytics.accessByWeekday[5]).toEqual({ day: "sab", accessCount: 1 });
+    expect(analytics.totalMilliseconds).toBe(500.5);
+    expect(analytics.usageByHour[23].totalMilliseconds).toBe(249.75);
+    expect(analytics.usageByHour[0].totalMilliseconds).toBe(250.75);
+
+    await expect(repository.load({
+      period: { kind: "custom", startDate: "2026-11-29", endDate: "2026-11-29" },
+    })).resolves.toMatchObject({
+      status: "ready", analytics: { accessCount: 0, durationSessionCount: 1, totalMilliseconds: 250.75 },
+    });
   });
 
   it("expõe o limite excedido sem devolver estatísticas parciais", async () => {
