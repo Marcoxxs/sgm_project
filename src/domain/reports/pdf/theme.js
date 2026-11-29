@@ -18,6 +18,7 @@ export const paper = {
 export const palette = {
   navy: color("122746"),
   blue: color("2055C5"),
+  teal: color("17786F"),
   muted: color("51647D"),
   line: color("DFE7F1"),
   soft: color("EEF4FF"),

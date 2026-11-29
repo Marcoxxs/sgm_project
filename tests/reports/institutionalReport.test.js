@@ -1,5 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
-import { PDFArray, PDFDocument, PageSizes, StandardFonts, decodePDFRawStream } from "pdf-lib";
+import { PDFDocument, PageSizes, StandardFonts } from "pdf-lib";
 import { describe, expect, it } from "vitest";
 import { prepareAnalyticsFilters } from "../../src/domain/analytics/calendar";
 import { calculateSessionAnalytics } from "../../src/domain/analytics/sessionAnalytics";
@@ -8,6 +7,7 @@ import { createPageFlow, drawPageChrome } from "../../src/domain/reports/pdf/lay
 import { composeCover } from "../../src/domain/reports/pdf/pages";
 import { drawTable } from "../../src/domain/reports/pdf/table";
 import { prepareInstitutionalReport } from "../../src/domain/reports/reportData";
+import { readPage } from "./readPage";
 
 const issuedAt = Date.parse("2026-12-01T02:30:00Z");
 const filters = {
@@ -25,15 +25,6 @@ function reportInput(hasSessions = true) {
   };
   const analytics = calculateSessionAnalytics(hasSessions ? [syntheticSession] : [], prepareAnalyticsFilters(filters));
   return { applied: { filters, result: { status: hasSessions ? "ready" : "empty", analytics } }, issuedAt, synthetic: true };
-}
-
-function readPage(page) {
-  const contents = page.node.Contents();
-  const streams = contents instanceof PDFArray ? contents.asArray().map((ref) => page.doc.context.lookup(ref)) : [contents];
-  const operators = streams.map((stream) => Buffer.from(decodePDFRawStream(stream).decode()).toString()).join("\n");
-  const decode = new TextDecoder("windows-1252");
-  const text = [...operators.matchAll(/<([0-9A-F]+)> Tj/g)].map(([, hex]) => decode.decode(Buffer.from(hex, "hex"))).join("\n");
-  return { operators, text };
 }
 
 describe("contrato dos relatórios institucionais", () => {
@@ -85,7 +76,7 @@ describe("composição do PDF", () => {
     expect(document.getTitle()).toBe("Relatório de utilização dos laboratórios");
     expect(document.getSubject()).toBe("Demonstração · Dados sintéticos");
     expect(document.getCreationDate().getTime()).toBe(issuedAt);
-    expect(document.getPageCount()).toBe(2);
+    expect(document.getPageCount()).toBe(6);
     for (const page of document.getPages()) {
       expect(page.getSize()).toEqual({ width: PageSizes.A4[0], height: PageSizes.A4[1] });
     }
@@ -96,25 +87,23 @@ describe("composição do PDF", () => {
     expect(cover.text).toContain("DEMONSTRAÇÃO · DADOS SINTÉTICOS");
     expect(cover.text).toContain("01/11/2026 a 30/11/2026");
     expect(cover.text).toContain("30/11/2026 23:30");
-    expect(cover.text).toContain("1 / 2");
+    expect(cover.text).toContain("1 / 6");
     expect(cover.operators).toContain(" m\n");
     expect(scope.text).toContain("Ciências da Computação");
     expect(scope.text).toContain("Carnaúba Lab");
     expect(scope.text).toContain("Noite (18:00–00:00)");
     expect(scope.text).toContain("Fuso de referência America/Fortaleza.");
     expect(scope.text).toContain("Demonstração · Dados sintéticos");
-    expect(scope.text).toContain("2 / 2");
+    expect(scope.text).toContain("2 / 6");
+    expect(scope.text).toContain("Total de acessos\n1");
+    expect(scope.text).toContain("Tempo total de utilização\n2 min 31 s");
 
-    if (process.env.SGMLAB_WRITE_PDF_DEMO === "1") {
-      mkdirSync("artifacts", { recursive: true });
-      writeFileSync("artifacts/SGMLab-09A-demonstracao.pdf", bytes);
-    }
   });
 
   it("descreve o recorte vazio sem reservar páginas para dados ausentes", async () => {
     const { bytes } = await generateInstitutionalReport(reportInput(false));
     const document = await PDFDocument.load(bytes);
-    expect(document.getPageCount()).toBe(2);
+    expect(document.getPageCount()).toBe(3);
     expect(readPage(document.getPage(1)).text).toContain("Não houve acessos iniciados nem tempo de utilização no recorte aplicado.");
   });
 

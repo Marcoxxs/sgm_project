@@ -498,7 +498,7 @@ describe("consultas de utilização em Firestore", () => {
       const batch = writeBatch(db);
       const put = (id, start, end, fields) => batch.set(doc(db, "sessions", id), {
         personId: "p1", labId: "delta", pcNumber: 1, status: end ? "closed" : "active",
-        personAcademicSnapshot: { course: "curso-no-acesso" },
+        personAcademicSnapshot: { type: "student", course: "curso-no-acesso" },
         startedAt: timestamp(start), endedAt: end ? timestamp(end) : null,
         ...fields,
       });
@@ -533,6 +533,11 @@ describe("consultas de utilização em Firestore", () => {
       analytics: {
         accessCount: 2, distinctPersonCount: 2, durationSessionCount: 2,
         totalMilliseconds: 2 * hour, averageMilliseconds: hour,
+        usageByPersonType: [
+          { type: "student", accessCount: 2, distinctPersonCount: 2, totalMilliseconds: 2 * hour },
+          { type: "visitor", accessCount: 0, distinctPersonCount: 0, totalMilliseconds: 0 },
+          { type: "unknown", accessCount: 0, distinctPersonCount: 0, totalMilliseconds: 0 },
+        ],
       },
     });
     await expect(repository.load({ ...filters, course: "outro-curso" }))

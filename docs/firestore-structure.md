@@ -269,6 +269,30 @@ grupo. O ranking traz até cinco computadores por tempo, com desempate por ID do
 laboratório e número do PC. Não há métrica de ocupação. O motor deduplica pelo ID da
 sessão e prioriza a versão encerrada com duração válida.
 
+### Agregados para o PDF
+
+- O motor agrupa por curso apenas sessões de alunos identificados pelo
+  `personAcademicSnapshot.type`. Cursos ausentes ou fora do catálogo aparecem
+  como curso não identificado. Visitantes ficam fora da distribuição por curso.
+  Sessões sem tipo reconhecido entram na categoria tipo não identificado.
+- Por curso e por tipo, os acessos e as pessoas distintas são contados pelas
+  sessões iniciadas dentro do recorte. O tempo inclui os trechos elegíveis
+  de sessões encerradas, mesmo se a sessão começou antes. Uma pessoa com
+  snapshots de cursos diferentes pode contar uma vez em cada curso em que
+  iniciou sessão. Somar as contagens por curso ou tipo pode contar a mesma
+  pessoa mais de uma vez. O indicador global deduplica por pessoa no recorte.
+- A distribuição por turno conta acessos pelo horário local de início e
+  atribui a duração a cada faixa percorrida. Contribuições de 00h a 06h
+  aparecem à parte e reconciliam com os totais. Os turnos são convenções
+  analíticas e a madrugada continua sem opção de filtro no Dashboard.
+- A série para relatórios usa semanas em um único mês e meses quando o recorte
+  abrange vários meses. Marca períodos parciais pelas datas do filtro e respeita
+  os limites e filtros existentes. O motor também conserva a lista completa
+  de computadores empatados na liderança, além do ranking de até cinco.
+- A consulta reaproveita os documentos já recuperados, incluindo do snapshot
+  apenas curso e tipo. O PDF recebe os agregados e trabalha sem nomes,
+  matrículas ou identificadores de pessoas.
+
 ### Consultas e estados
 
 1. `startedAt >= início` e `startedAt < fim`, ordenados por `startedAt ASC`.

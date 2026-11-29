@@ -56,7 +56,7 @@ export function weekStart(day) {
   return day - weekday(day) * DAY;
 }
 
-function monthStart(day, offset = 0) {
+export function monthStart(day, offset = 0) {
   const date = new Date(day);
   date.setUTCDate(1);
   date.setUTCMonth(date.getUTCMonth() + offset);
@@ -136,4 +136,13 @@ export function prepareAnalyticsFilters({ period, course, labId, usageShift, tim
     firstDay, endDay, start: dayStart(firstDay), end: dayStart(endDay),
     course, labId, windows,
   };
+}
+
+
+export const usageShiftIds = Object.freeze([...Object.keys(analyticsCalendar.usageShifts), "outside"]);
+
+const shiftRanges = Object.entries(analyticsCalendar.usageShifts).map(([id, range]) => [id, dailyRanges(range)]);
+
+export function usageShiftAtMinute(minute) {
+  return shiftRanges.find(([, ranges]) => ranges.some(([from, to]) => minute >= from && minute < to))?.[0] ?? "outside";
 }

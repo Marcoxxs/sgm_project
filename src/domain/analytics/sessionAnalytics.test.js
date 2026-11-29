@@ -245,3 +245,88 @@ describe("agrupamento de instantes UTC em America/Fortaleza", () => {
     expect(night.usageByHour[0].totalMilliseconds).toBe(0);
   });
 });
+
+describe("agregados para os relatórios institucionais", () => {
+  it("distingue cursos e tipos históricos sem somar usuários distintos entre grupos", () => {
+    const student = (course) => ({ personAcademicSnapshot: { type: "student", course } });
+    const result = report([
+      session("a", undefined, undefined, student("direito")),
+      session("b", undefined, undefined, student("direito")),
+      session("c", undefined, undefined, student("pedagogia")),
+      session("d", undefined, undefined, { ...student("curso-legado-inexistente"), personId: "p2", status: "active" }),
+      session("e", undefined, undefined, { personId: "p3", personAcademicSnapshot: { type: "visitor", course: "direito" } }),
+      session("f", undefined, undefined, { personId: "p4", personAcademicSnapshot: { course: "direito" } }),
+    ]);
+    expect(result.distinctPersonCount).toBe(4);
+    expect(result.accessByCourse).toEqual([
+      { courseId: "direito", accessCount: 2, distinctPersonCount: 1, totalMilliseconds: 2 * HOUR },
+      { courseId: "pedagogia", accessCount: 1, distinctPersonCount: 1, totalMilliseconds: HOUR },
+      { courseId: "unknown", accessCount: 1, distinctPersonCount: 1, totalMilliseconds: 0 },
+    ]);
+    expect(result.usageByPersonType).toEqual([
+      { type: "student", accessCount: 4, distinctPersonCount: 2, totalMilliseconds: 3 * HOUR },
+      { type: "visitor", accessCount: 1, distinctPersonCount: 1, totalMilliseconds: HOUR },
+      { type: "unknown", accessCount: 1, distinctPersonCount: 1, totalMilliseconds: HOUR },
+    ]);
+  });
+
+  it("mantém o visitante fora do filtro de curso e preserva duração por curso sem acesso iniciado", () => {
+    const result = report([
+      session("a", "2026-11-29T23:30", "2026-11-30T00:30", {
+        personAcademicSnapshot: { type: "student", course: "direito" },
+      }),
+      session("b", undefined, undefined, { personAcademicSnapshot: { type: "visitor", course: "direito" } }),
+    ], { period: custom("2026-11-30"), course: "direito" });
+    expect(result.accessCount).toBe(0);
+    expect(result.accessByCourse).toEqual([
+      { courseId: "direito", accessCount: 0, distinctPersonCount: 0, totalMilliseconds: HOUR / 2 },
+    ]);
+    expect(result.usageByPersonType.find(({ type }) => type === "visitor").accessCount).toBe(0);
+  });
+
+  it("reconcilia faixas de turno e madrugada para sessões que cruzam as fronteiras", () => {
+    const sessions = [
+      session("a", "2026-11-29T23:30", "2026-11-30T00:30"),
+      session("b", "2026-11-30T05:30", "2026-11-30T06:30"),
+      session("c", "2026-11-30T11:30", "2026-11-30T12:30"),
+      session("d", "2026-11-30T17:30", "2026-11-30T18:30"),
+    ];
+    const result = report(sessions);
+    expect(result.usageByShift).toEqual([
+      { shiftId: "manha", accessCount: 1, totalMilliseconds: HOUR },
+      { shiftId: "tarde", accessCount: 1, totalMilliseconds: HOUR },
+      { shiftId: "noite", accessCount: 1, totalMilliseconds: HOUR },
+      { shiftId: "outside", accessCount: 1, totalMilliseconds: HOUR },
+    ]);
+    expect(result.totalMilliseconds).toBe(4 * HOUR);
+    const morning = report(sessions, { usageShift: "manha" });
+    expect(morning.usageByShift).toEqual([
+      { shiftId: "manha", accessCount: 1, totalMilliseconds: HOUR },
+      { shiftId: "tarde", accessCount: 0, totalMilliseconds: 0 },
+      { shiftId: "noite", accessCount: 0, totalMilliseconds: 0 },
+      { shiftId: "outside", accessCount: 0, totalMilliseconds: 0 },
+    ]);
+  });
+
+  it("marca semanas e meses parciais sem preencher dias fora do recorte", () => {
+    const crossing = session("a", "2026-11-30T23:30", "2026-12-01T00:30");
+    expect(report([crossing], { period: custom("2026-11-30") }).evolution).toEqual({
+      granularity: "weekly", rows: [{ period: "2026-11-30", accessCount: 1, totalMilliseconds: HOUR / 2, partial: true }],
+    });
+    expect(report([crossing], { period: custom("2026-11-30", "2027-01-02") }).evolution).toEqual({
+      granularity: "monthly", rows: [
+        { period: "2026-11", accessCount: 1, totalMilliseconds: HOUR / 2, partial: true },
+        { period: "2026-12", accessCount: 0, totalMilliseconds: HOUR / 2, partial: false },
+        { period: "2027-01", accessCount: 0, totalMilliseconds: 0, partial: true },
+      ],
+    });
+  });
+
+  it("mantém todos os computadores empatados na liderança mesmo além do top 5", () => {
+    const sessions = Array.from({ length: 6 }, (_, index) =>
+      session(`s${index}`, undefined, undefined, { pcNumber: index + 1 }));
+    const result = report(sessions);
+    expect(result.topComputers).toHaveLength(5);
+    expect(result.leadingComputers.map(({ pcNumber }) => pcNumber)).toEqual([1, 2, 3, 4, 5, 6]);
+  });
+});

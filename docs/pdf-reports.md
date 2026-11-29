@@ -52,22 +52,45 @@ projeto aprovou a capa institucional, a identidade visual, as margens, a tipogra
 a tabela de filtros, os metadados e a paginação. Nas próximas etapas, preserve
 a composição da capa e a identidade visual aprovadas.
 
-### Próximas seções
+## Etapa 09B
 
-Na 09B, a composição interna pode receber, pela mesma paginação, o resumo executivo,
-a distribuição por laboratório e dia da semana, as horas de maior utilização,
-a evolução semanal ou mensal, os computadores mais usados e a síntese metodológica.
-Use as métricas e séries da resposta analítica para essas seções. A distribuição
-por curso e a distinção agregada dos visitantes exigem campos analíticos adicionais
-que o resultado atual não oferece. Qualquer ampliação deve ocorrer no motor, com
-dados recuperados para o mesmo recorte. Nenhuma seção deve produzir taxas de ocupação
-sem capacidade temporal de referência.
+A capa, a tipografia, as margens e a identidade visual aprovadas na 09A são usadas
+no relatório analítico. O escopo inclui quatro indicadores e a tabela de filtros.
+As páginas seguintes apresentam distribuição de acessos, análise temporal, dados
+acadêmicos, computadores e síntese factual. A rosca e os gráficos de barras são
+vetoriais. O ranking inclui até cinco computadores, com desempate por laboratório
+e número do PC. A síntese reconhece empates, inclusive quando mais de cinco
+computadores dividem o maior tempo. Nas tabelas longas, as páginas seguintes
+repetem o cabeçalho. O recorte vazio contém capa, escopo e metodologia.
 
-Para gerar a amostra exclusivamente a partir das fixtures da suíte:
+O PDF usa o resultado completo da consulta já concluída. Os novos agregados
+também são produzidos pelo motor para o Dashboard com os mesmos filtros e as
+mesmas sessões. O [modelo dos agregados](firestore-structure.md#agregados-para-o-pdf)
+detalha os denominadores, o tratamento de visitantes e as fronteiras temporais.
+A evolução exibe semanas em recortes de um único mês e meses quando o recorte
+cruza meses, com indicação explícita de cobertura parcial. O gráfico de cursos é
+incluído quando cabe na página. A tabela inclui todos os cursos com contribuição,
+mesmo com poucos acessos. A rosca já fornece valores e percentuais por laboratório
+na legenda.
+
+A validação do download iniciado pelo Dashboard fica para a 09C. Para gerar as três
+amostras, marcadas como sintéticas na capa, nos rodapés e nos metadados, use:
 
 ```sh
-SGMLAB_WRITE_PDF_DEMO=1 npm test -- tests/reports/institutionalReport.test.js
+SGMLAB_WRITE_PDF_DEMO=1 npm test -- tests/reports/analyticReport.test.js
 ```
 
-A suíte grava `artifacts/SGMLab-09A-demonstracao.pdf` com a identificação de dados
-sintéticos.
+- `artifacts/SGMLab-09B-demonstracao-completa.pdf`
+- `artifacts/SGMLab-09B-demonstracao-multimensal.pdf`
+- `artifacts/SGMLab-09B-demonstracao-sem-registros.pdf`
+
+### Aprovação visual e conferência matemática da 09B
+
+O responsável pelo projeto inspecionou as 15 páginas das três demonstrações
+sintéticas. O relatório completo e o multimensal tinham seis páginas cada,
+e o relatório sem registros tinha três páginas.
+
+A inspeção aprovou a identidade visual, a composição, os gráficos, as tabelas,
+a paginação, a síntese automática e a metodologia. A conferência matemática
+das amostras confirmou a consistência entre os indicadores e as distribuições
+apresentadas. O acionamento pelo Dashboard será validado na etapa 09C.

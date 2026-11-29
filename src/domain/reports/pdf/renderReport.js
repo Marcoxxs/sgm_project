@@ -1,4 +1,5 @@
 import { PDFDocument, StandardFonts } from "pdf-lib";
+import { composeAcademic, composeDistribution, composeSynthesis, composeTemporal } from "./analyticPages";
 import { composeCover, composeScope } from "./pages";
 import { createPageFlow, drawPageChrome } from "./layout";
 
@@ -20,6 +21,14 @@ export async function renderInstitutionalReport(report) {
   composeCover(document, fonts, metadata);
   const flow = createPageFlow(document, fonts);
   composeScope(flow, fonts, report);
+  if (report.status !== "empty") {
+    for (const compose of [composeDistribution, composeTemporal, composeAcademic]) {
+      flow.newPage();
+      compose(flow, fonts, report);
+    }
+  }
+  flow.newPage();
+  composeSynthesis(flow, fonts, report);
   drawPageChrome(document, fonts, metadata);
   return document.save();
 }

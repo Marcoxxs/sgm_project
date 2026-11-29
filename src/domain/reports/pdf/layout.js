@@ -30,6 +30,13 @@ export function createPageFlow(document, fonts) {
   return {
     get page() { return page; },
     get top() { return top; },
+    get remaining() { return paper.contentBottom - top; },
+    block(height, draw) {
+      if (height > paper.contentBottom - paper.contentTop) throw new RangeError("Bloco maior que a área útil.");
+      if (!page || top + height > paper.contentBottom) newPage();
+      draw(page, top);
+      top += height;
+    },
     advance(height) { top += height; },
     newPage,
     text,

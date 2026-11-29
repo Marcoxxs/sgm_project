@@ -1,4 +1,4 @@
-import { ANALYTICS_TIME_ZONE, analyticsCalendar, dateKey, localDay, prepareAnalyticsFilters } from "../analytics/calendar";
+import { ANALYTICS_TIME_ZONE, analyticsCalendar, dateKey, localDay, prepareAnalyticsFilters, usageShiftIds } from "../analytics/calendar";
 import { formatAnalyticsDuration } from "../analytics/formatDuration";
 import { courseLabel } from "../people/academicCatalog";
 import { formatDate, formatDateTime } from "../people/personUsage";
@@ -10,11 +10,15 @@ const seriesFields = {
   accessByLab: ["labId", "accessCount", "percentage"],
   usageByHour: ["hour", "totalMilliseconds"],
   topComputers: ["computerId", "labId", "pcNumber", "totalMilliseconds"],
+  leadingComputers: ["computerId", "labId", "pcNumber", "totalMilliseconds"],
+  usageByShift: ["shiftId", "accessCount", "totalMilliseconds"],
+  accessByCourse: ["courseId", "accessCount", "distinctPersonCount", "totalMilliseconds"],
+  usageByPersonType: ["type", "accessCount", "distinctPersonCount", "totalMilliseconds"],
   weekly: ["week", "accessCount", "totalMilliseconds"],
   monthly: ["month", "accessCount", "totalMilliseconds"],
 };
-const fixedSeriesLengths = { accessByWeekday: 7, accessByLab: labs.length, usageByHour: 24 };
-const textFields = new Set(["day", "labId", "computerId", "week", "month"]);
+const fixedSeriesLengths = { accessByWeekday: 7, accessByLab: labs.length, usageByHour: 24, usageByShift: usageShiftIds.length, usageByPersonType: 3 };
+const textFields = new Set(["day", "labId", "computerId", "week", "month", "shiftId", "courseId", "type", "period"]);
 const periodLabels = { week: "Semanal", month: "Mensal", semester: "Semestral", custom: "Personalizado" };
 
 function selectMetrics(source, fields) {
@@ -38,6 +42,17 @@ function reportAnalytics(source) {
     }
     selected[series] = source[series].map((row) => selectMetrics(row, fields));
   }
+  const { granularity, rows } = source.evolution ?? {};
+  if (!["weekly", "monthly"].includes(granularity) || !Array.isArray(rows) || rows.length === 0) {
+    throw new TypeError("Resultado analítico sem a evolução temporal.");
+  }
+  selected.evolution = {
+    granularity,
+    rows: rows.map((row) => {
+      if (typeof row?.partial !== "boolean") throw new TypeError("Cobertura temporal inválida.");
+      return { ...selectMetrics(row, ["period", "accessCount", "totalMilliseconds"]), partial: row.partial };
+    }),
+  };
   return selected;
 }
 

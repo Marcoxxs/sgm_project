@@ -14,7 +14,7 @@ function sessionData(document) {
     id: document.id, personId, labId, pcNumber, status,
     startedAt: startedAt instanceof Timestamp ? startedAt.toMillis() : null,
     endedAt: endedAt instanceof Timestamp ? endedAt.toMillis() : null,
-    personAcademicSnapshot: { course: personAcademicSnapshot?.course },
+    personAcademicSnapshot: { type: personAcademicSnapshot?.type, course: personAcademicSnapshot?.course },
   };
 }
 
