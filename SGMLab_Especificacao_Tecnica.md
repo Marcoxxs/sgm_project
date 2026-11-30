@@ -64,11 +64,11 @@ A projeção do último acesso (`lastSessionId`, `lastAccessAt`, `lastLabId`, `l
 
 ### 5.5 `notes/{noteId}`
 
-`title`, `body`, `color` (paleta permitida), `authorUid`, `authorDisplayName` (snapshot de exibição), `createdAt`, `updatedAt`. Mural compartilhado, sem respostas ou notificações. Edição/exclusão por autor ou regra administrativa explicitamente definida; para MVP, preferir somente autor.
+`title`, `body`, `color` (paleta permitida), `authorUid`, `authorDisplayName` (snapshot de `monitors/{uid}.name`), `createdAt`, `updatedAt`. A leitura é compartilhada entre monitores ativos. A edição e a exclusão são exclusivas do autor.
 
 ### 5.6 `monitors/{uid}` e `personKeys/{key}`
 
-`monitors`: `displayName`, `email`, `active`, `createdAt`. `personKeys`: `personId`, `kind`, `createdAt`. Proteger criação/alteração por mecanismo administrativo confiável. As regras do Firestore devem impedir que usuários comuns se tornem administradores ou criem credenciais autorizadas.
+`monitors`: `name`, `email`, `active`, `createdAt`. `personKeys`: `personId`, `kind`, `createdAt`. Proteger criação/alteração por mecanismo administrativo confiável. As regras do Firestore devem impedir que usuários comuns se tornem administradores ou criem credenciais autorizadas.
 
 **Índices:** criar os índices compostos que as consultas realmente exigirem, após implementar consultas por intervalo, laboratório, status e ordenação. Documentar regras e índices no repositório.
 
@@ -130,7 +130,7 @@ Botão **Gerar Relatório (PDF)** no Dashboard; respeitar exatamente os filtros 
 
 ## 11. Anotações — mural compartilhado
 
-Página de notas estilo **Notas Autoadesivas do Windows**, com cartões em cores suaves. Criar nota (título, texto, cor); exibir autor e data automáticos; editar/excluir com confirmação; ordenar recentes primeiro. Todas as contas autorizadas visualizam o mesmo mural. Sem respostas, status de resolução, chat, anexos, push ou notificações. Para o MVP, permitir edição/exclusão apenas pelo autor; política pode ser revisada pela coordenação.
+Página de notas estilo **Notas Autoadesivas do Windows**, com cartões em cores suaves. O título e o conteúdo são obrigatórios, após remover espaços nas extremidades, e têm limites de 100 e 2.000 caracteres. A cor padrão é branca. Autor e horários são definidos automaticamente. O mural é compartilhado entre monitores ativos, ordena por data de criação e mantém uma página sincronizada por vez. Apenas o autor edita ou exclui sua nota, e a exclusão requer confirmação.
 
 ## 12. Ajuda
 
@@ -195,7 +195,7 @@ Cada fase deve entregar código compilável, testes pertinentes, mudanças docum
 - Lista oficial dos cursos da UESPI no campus e opções válidas de período/turno.
 - Horários exatos de manhã/tarde/noite e funcionamento de cada laboratório, para métricas de ocupação.
 - Contato oficial de suporte (telefone/e-mail).
-- Quem provisiona contas de monitores e quem pode editar/excluir recados de terceiros.
+- Quem provisiona contas de monitores.
 - Regras de dados históricos: snapshot de curso/turno no início da sessão; política de retenção e exportação nominal.
 - Firebase Project ID, ambiente de homologação e destino de deploy, sem compartilhar segredos em chat/documentos.
 - Requisitos formais do orientador para relatório e documentação acadêmica.

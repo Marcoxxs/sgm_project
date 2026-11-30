@@ -133,7 +133,7 @@ beforeEach(async () => {
     await setDoc(doc(db, "counters/visitorCode"), {
       value: 1, visitorCode: "VIS-0001", personId: "person-1", updatedAt: serverTimestamp(),
     });
-    await setDoc(doc(db, "notes/note-1"), { title: "Nota", body: "Teste" });
+    await setDoc(doc(db, "desconhecida/documento"), { title: "Nota", body: "Teste" });
   });
 });
 
@@ -210,8 +210,8 @@ describe("leitura operacional", () => {
   it("bloqueia coleções desconhecidas para monitor ativo", async () => {
     const db = monitorDatabase();
 
-    await assertFails(getDoc(doc(db, "notes/note-1")));
-    await assertFails(getDocs(collection(db, "notes")));
+    await assertFails(getDoc(doc(db, "desconhecida/documento")));
+    await assertFails(getDocs(collection(db, "desconhecida")));
     await assertFails(setDoc(doc(db, "desconhecida/documento"), { qualquer: "valor" }));
   });
 });

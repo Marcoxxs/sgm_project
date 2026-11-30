@@ -115,8 +115,49 @@ token é obrigatório a cada transição.
 
 ### 2.9 `notes/{noteId}`
 
-Reservada para a etapa de Anotações; permanece bloqueada pelas regras atuais (coleção
-desconhecida) até ser implementada.
+| Campo | Tipo | Validação |
+| --- | --- | --- |
+| `title` | string | De 1 a 100 caracteres, sem espaços nas extremidades |
+| `body` | string | De 1 a 2.000 caracteres, sem espaços nas extremidades |
+| `color` | string | `white`, `yellow`, `blue`, `green`, `lilac` ou `pink`. O formulário inicia em branco |
+| `authorUid` | string | UID autenticado na criação. Imutável |
+| `authorDisplayName` | string | Snapshot de `monitors/{uid}.name` na criação. Imutável |
+| `createdAt` | timestamp | Horário do servidor na criação. Imutável |
+| `updatedAt` | timestamp | Horário do servidor na criação e em cada edição |
+
+O mural lê uma página por cursor, em ordem de `createdAt` decrescente, com desempate
+pelo ID do documento na mesma direção. O repositório consulta até 21 documentos,
+exibe 20 e usa o excedente para indicar se há uma página anterior na ordem cronológica.
+O listener fica ativo apenas para a página em exibição e é encerrado ao sair do mural
+ou trocar de página. A listagem aguarda um snapshot confirmado pelo servidor. A consulta
+usa o índice padrão de `createdAt` e dispensa índice composto.
+
+A criação lê o nome do monitor autorizado em transação. As regras exigem monitor ativo,
+nome correspondente ao cadastro, autoria autenticada, campos exatos e timestamps iguais
+ao horário da operação. A edição só altera título, conteúdo, cor e `updatedAt`. Edição e
+exclusão exigem o autor ativo. O repositório verifica a versão ao confirmar essas operações,
+para que uma edição concorrente não seja substituída ou excluída a partir de um formulário
+antigo.
+
+#### Validação e aprovação da etapa 10
+
+**Testes automatizados.** Foram aprovados 235 testes. O comando `npm test`
+aprovou 142, e `npm run test:rules` aprovou 93 no emulador. A cobertura emulada
+inclui a sincronização entre dois monitores ativos e as restrições de leitura,
+criação, edição e exclusão conforme a autorização e a autoria.
+
+**Verificações manuais no Firebase real.** O responsável publicou as regras no
+Firebase Console do projeto `sgmlab-uespi` e confirmou a criação de três anotações
+com cores diferentes, a persistência após recarregar, a identificação automática
+do autor e a exibição da data e da hora de criação. Na edição, confirmou a alteração
+do título e da cor, a preservação da data original e a indicação de edição.
+Também confirmou o cancelamento da exclusão, a exclusão mediante confirmação,
+as mensagens de sucesso e a ordenação e apresentação visual dos cards. A identidade
+visual e o funcionamento do módulo foram aprovados.
+
+**Pendente para a revisão final.** A verificação manual da sincronização e das
+permissões entre dois monitores distintos no Firebase real permanece pendente.
+Esses cenários foram exercitados no emulador.
 
 ## 3. Concorrência e integridade
 

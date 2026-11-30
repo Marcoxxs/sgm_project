@@ -542,6 +542,50 @@ service cloud.firestore {
     }
 
     // ---------------------------------------------------------------------
+    // notes: mural compartilhado com escrita e exclusão pelo autor.
+    // ---------------------------------------------------------------------
+    match /notes/{noteId} {
+      function noteText(value, lengthPattern) {
+        return value is string
+          && value.matches(lengthPattern)
+          && value.matches('(?s)[^\\s\\p{Z}\\x{FEFF}\\x{000B}](?:.*[^\\s\\p{Z}\\x{FEFF}\\x{000B}])?');
+      }
+
+      function validNote(data) {
+        let fields = ['title', 'body', 'color', 'authorUid', 'authorDisplayName', 'createdAt', 'updatedAt'];
+        return data.keys().hasAll(fields) && data.keys().hasOnly(fields)
+          && noteText(data.title, '(?s).{1,100}')
+          && noteText(data.body, '(?s).{1,1000}.{0,1000}')
+          && data.color in ['white', 'yellow', 'blue', 'green', 'lilac', 'pink']
+          && data.authorUid is string
+          && data.authorDisplayName is string
+          && data.createdAt is timestamp
+          && data.updatedAt is timestamp;
+      }
+
+      allow get: if isActiveMonitor();
+      allow list: if isActiveMonitor()
+        && request.query.limit > 0 && request.query.limit <= 21;
+
+      allow create: if isActiveMonitor()
+        && validNote(request.resource.data)
+        && request.resource.data.authorUid == request.auth.uid
+        && request.resource.data.authorDisplayName == get(monitorPath()).data.name
+        && request.resource.data.authorDisplayName.matches('(?s).*[^\\s\\p{Z}\\x{FEFF}\\x{000B}].*')
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+
+      allow update: if isActiveMonitor()
+        && resource.data.authorUid == request.auth.uid
+        && validNote(request.resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'body', 'color', 'updatedAt'])
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.updatedAt > resource.data.updatedAt;
+
+      allow delete: if isActiveMonitor() && resource.data.authorUid == request.auth.uid;
+    }
+
+    // ---------------------------------------------------------------------
     // Qualquer coleção não prevista permanece bloqueada.
     // ---------------------------------------------------------------------
     match /{document=**} {

@@ -39,10 +39,11 @@ afterEach(() => {
 });
 
 const analyticsRepository = { load: () => new Promise(() => {}) };
+const notesRepository = { watchPage: () => () => {} };
 
 function openRoute(path, repository = createMemoryLabRepository()) {
   window.history.replaceState(null, "", path);
-  act(() => root.render(<App repository={repository} analyticsRepository={analyticsRepository} authService={createStubAuthService()} />));
+  act(() => root.render(<App repository={repository} analyticsRepository={analyticsRepository} notesRepository={notesRepository} authService={createStubAuthService()} />));
 }
 
 test.each(routes)("abre %s e destaca %s no menu", (path, title, heading = title) => {
