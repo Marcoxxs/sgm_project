@@ -30,8 +30,7 @@ para o segundo mais próximo.
 `issuedAt` é um instante em milissegundos e, quando omitido, usa a hora da geração.
 `synthetic: true` marca a capa, os rodapés e os metadados da demonstração. A função
 retorna `{ bytes, filename }`, que `downloadInstitutionalReport` pode salvar localmente.
-O repositório Firestore fica fora do fluxo. O renderizador é importado sob demanda, e o
-botão no Dashboard permanece desabilitado.
+O repositório Firestore fica fora do fluxo. O renderizador é importado sob demanda.
 
 ### Composição
 
@@ -73,8 +72,8 @@ incluído quando cabe na página. A tabela inclui todos os cursos com contribui�
 mesmo com poucos acessos. A rosca já fornece valores e percentuais por laboratório
 na legenda.
 
-A validação do download iniciado pelo Dashboard fica para a 09C. Para gerar as três
-amostras, marcadas como sintéticas na capa, nos rodapés e nos metadados, use:
+Para gerar as três amostras, marcadas como sintéticas na capa, nos rodapés e nos
+metadados, use:
 
 ```sh
 SGMLAB_WRITE_PDF_DEMO=1 npm test -- tests/reports/analyticReport.test.js
@@ -93,4 +92,57 @@ e o relatório sem registros tinha três páginas.
 A inspeção aprovou a identidade visual, a composição, os gráficos, as tabelas,
 a paginação, a síntese automática e a metodologia. A conferência matemática
 das amostras confirmou a consistência entre os indicadores e as distribuições
-apresentadas. O acionamento pelo Dashboard será validado na etapa 09C.
+apresentadas.
+
+## Etapa 09C — Geração pelo Dashboard
+
+O botão **Gerar Relatório (PDF)** usa o par de filtros aplicados e resultado da
+consulta concluída em exibição. Ele fica disponível nos estados `ready` e
+`empty`, inclusive em um recorte sem registros. A preparação copia os agregados
+e os metadados do recorte no clique e registra o instante de emissão pelo relógio
+do navegador. Alterações posteriores, inclusive a aplicação de outro recorte,
+não afetam o PDF que está sendo gerado. O Dashboard continua usando sua consulta
+analítica existente.
+
+Durante a geração, o botão exibe **Gerando relatório...** com um indicador de
+processamento e bloqueia novos acionamentos. Um Blob PDF e uma URL temporária
+permitem ao navegador iniciar o download em um link descartável. O link é
+removido e a URL é revogada após o acionamento. O arquivo segue o padrão
+`SGMLab-Relatorio-AAAA-MM-DD_a_AAAA-MM-DD.pdf`. O relatório gerado pelo Dashboard
+usa os metadados de produção e a emissão é exibida em `America/Fortaleza`.
+
+O aviso de sucesso indica que o download foi solicitado ao navegador. Erros
+detectáveis na geração ou no acionamento geram avisos distintos e permitem
+nova tentativa. A confirmação de que o arquivo foi salvo e aberto depende
+do navegador.
+
+### Testes automatizados
+
+Na validação da 09C, `npm test` aprovou 133 testes e `npm run test:rules` aprovou
+66 no emulador. Os testes do Dashboard usam respostas de consulta sintéticas e
+verificam o PDF gerado, o recorte capturado, os estados do botão, o acionamento
+do link e a liberação da URL. Também cobrem a tentativa de acionamento duplicado
+e a recuperação após falhas de geração ou download.
+
+### Validação funcional e aprovação
+
+O responsável pelo projeto gerou diretamente pelo Dashboard e inspecionou três
+relatórios, totalizando 15 páginas. Os documentos foram gerados com registros de
+teste persistidos no Firebase real. Esses registros não representam dados oficiais
+de utilização institucional.
+
+| Relatório | Páginas | Acessos | Usuários distintos | Tempo total | Duração média |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Geral | 6 | 4 | 2 | 5 min 40 s | 1 min 25 s |
+| Filtrado pelo curso TSC | 6 | 3 | 1 | 4 min 22 s | 1 min 27 s |
+| Carnaúba Lab sem registros | 3 | 0 | 0 | 0 s | 0 s |
+
+No relatório geral, o Delta Lab concentrou 100% dos acessos. No recorte do TSC,
+as distribuições acadêmicas e temporais e o ranking de computadores respeitaram
+o filtro. O relatório de Carnaúba Lab informou a ausência de registros e apresentou
+capa, escopo e metodologia, sem gráficos e tabelas analíticas.
+
+A conferência manual confirmou o download no navegador, o padrão do nome dos
+arquivos, a data e a hora de emissão no fuso de Fortaleza, a ausência da identificação
+de demonstração, a consistência matemática dos indicadores e a preservação da
+identidade visual aprovada.

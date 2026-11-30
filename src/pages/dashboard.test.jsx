@@ -1,14 +1,21 @@
 // @vitest-environment jsdom
 
 import { act, StrictMode } from "react";
+import { PDFDocument } from "pdf-lib";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { readPage } from "../../tests/reports/readPage";
 import App from "../App";
 import { createStubAuthService } from "../auth/stubAuthService";
 import { prepareAnalyticsFilters } from "../domain/analytics/calendar";
 import { calculateSessionAnalytics } from "../domain/analytics/sessionAnalytics";
+import { generateInstitutionalReport } from "../domain/reports";
 import { createMemoryLabRepository } from "../services/repositories/memoryLabRepository";
 
+vi.mock("../domain/reports", { spy: true });
+
+const pdfButton = "Gerar Relatório (PDF)";
+const generatePdf = vi.mocked(generateInstitutionalReport);
 const timestamp = (date) => Date.parse(date);
 const november = { period: { kind: "month", date: "2026-11-01" } };
 const syntheticSessions = [
@@ -34,6 +41,7 @@ let container;
 let root;
 
 beforeEach(() => {
+  generatePdf.mockClear();
   // UTC já está em dezembro, mas novembro ainda é o mês atual em Fortaleza.
   vi.spyOn(Date, "now").mockReturnValue(timestamp("2026-12-01T02:30:00Z"));
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -50,6 +58,7 @@ afterEach(() => {
   act(() => root.unmount());
   container.remove();
   window.history.replaceState(null, "", "/");
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -121,8 +130,9 @@ test("abre o mês atual em Fortaleza e usa o mesmo resultado nos indicadores, gr
   expect([...container.querySelectorAll("tbody tr")].map((row) => row.textContent)).toEqual([
     "1PC 03Delta Lab1 h 30 min", "2PC 02Carnaúba Lab30 min",
   ]);
-  expect(button("Gerar Relatório (PDF)").disabled).toBe(true);
-  expect(container.querySelector("#dashboard-pdf-status").textContent).toBe("Disponível em etapa posterior");
+  expect(button(pdfButton).disabled).toBe(false);
+  expect(container.textContent).not.toContain("Disponível em etapa posterior");
+  expect(generatePdf).not.toHaveBeenCalled();
 });
 
 test("aplica filtros combinados somente ao enviar e limpa para o período padrão sem duplicar a consulta", async () => {
@@ -174,9 +184,11 @@ test("mostra carregamento e estado vazio sem desenhar percentuais fictícios", a
   const response = deferred();
   await open(() => response.promise);
   expect(container.querySelector('[role="status"]').textContent).toContain("Carregando dados");
+  expect(button(pdfButton).disabled).toBe(true);
   expect(cardValue("Total de acessos")).toBeUndefined();
   await act(async () => response.resolve({ status: "empty", analytics: report([]) }));
   expect(container.textContent).toContain("Nenhum dado de utilização");
+  expect(button(pdfButton).disabled).toBe(false);
   expect(cardValue("Total de acessos")).toBe("0");
   expect(container.querySelector('[aria-labelledby="lab-chart"]').textContent).not.toContain("%");
   expect(container.querySelector('[aria-labelledby="busiest-hours"]').textContent).toContain("Nenhum tempo");
@@ -192,6 +204,7 @@ test.each([
     .mockResolvedValueOnce({ status: "ready", analytics: report() });
   await open(load);
   expect(container.querySelector('[role="alert"]').textContent).toContain(message);
+  expect(button(pdfButton).disabled).toBe(true);
   expect(cardValue("Total de acessos")).toBeUndefined();
   await click("Tentar novamente");
   expect(load).toHaveBeenCalledTimes(2);
@@ -201,6 +214,7 @@ test.each([
 test("sinaliza resultado incompleto e orienta reduzir o intervalo", async () => {
   await open(async () => ({ status: "incomplete", maxSessions: 15_000 }));
   expect(container.querySelector('[role="alert"]').textContent).toMatch(/15\.000.*Reduza o intervalo/);
+  expect(button(pdfButton).disabled).toBe(true);
   expect(cardValue("Total de acessos")).toBeUndefined();
   expect(container.querySelector('[aria-labelledby="lab-chart"]')).toBeNull();
 });
@@ -235,4 +249,167 @@ test("ignora respostas obsoletas depois de aplicar outro recorte", async () => {
   await act(async () => older.resolve({ status: "ready", analytics: report() }));
   expect(cardValue("Total de acessos")).toBe("1");
   expect(container.querySelector('[aria-labelledby="lab-chart"]').textContent).toContain("Carnaúba Lab1 acesso · 100%");
+});
+
+function observeDownload() {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const createObjectURL = vi.fn(() => "blob:sgmlab-teste");
+  const revokeObjectURL = vi.fn();
+  vi.stubGlobal("URL", Object.assign(class extends URL {}, { createObjectURL, revokeObjectURL }));
+  const anchors = [];
+  const anchorClick = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function () {
+    expect(this.isConnected).toBe(true);
+    anchors.push(this);
+  });
+  return { createObjectURL, revokeObjectURL, anchors, anchorClick };
+}
+
+async function finishGeneration() {
+  const promise = generatePdf.mock.results.at(-1).value;
+  await act(async () => { await Promise.allSettled([promise]); });
+  return promise;
+}
+
+test("baixa o PDF do recorte aplicado, com emissão atual, e libera a URL do arquivo", async () => {
+  const download = observeDownload();
+  const load = vi.fn(async (filters) => ({
+    status: "ready",
+    analytics: calculateSessionAnalytics(syntheticSessions, prepareAnalyticsFilters(filters)),
+  }));
+  await open(load);
+  edit("kind", "custom");
+  edit("startDate", "2026-11-23");
+  edit("endDate", "2026-11-24");
+  edit("labId", "delta");
+  await click("Filtrar");
+  edit("labId", "carnauba");
+  edit("endDate", "2026-11-25");
+  expect(cardValue("Total de acessos")).toBe("2");
+
+  const issuedAt = timestamp("2026-12-02T03:15:00Z");
+  vi.mocked(Date.now).mockReturnValue(issuedAt);
+  act(() => button(pdfButton).click());
+  const { bytes } = await finishGeneration();
+
+  const { applied, issuedAt: capturedAt, synthetic } = generatePdf.mock.calls[0][0];
+  expect(applied.filters).toBe(load.mock.calls[1][0]);
+  expect(applied.result).toBe(await load.mock.results[1].value);
+  expect(capturedAt).toBe(issuedAt);
+  expect(synthetic).toBeUndefined();
+  expect(load).toHaveBeenCalledTimes(2);
+
+  expect(download.createObjectURL.mock.calls[0][0].type).toBe("application/pdf");
+  expect(download.anchorClick).toHaveBeenCalledTimes(1);
+  const [anchor] = download.anchors;
+  expect(anchor.href).toBe("blob:sgmlab-teste");
+  expect(anchor.download).toBe("SGMLab-Relatorio-2026-11-23_a_2026-11-24.pdf");
+  expect(anchor.isConnected).toBe(false);
+  await act(async () => vi.advanceTimersByTime(1000));
+  expect(download.revokeObjectURL).toHaveBeenCalledExactlyOnceWith("blob:sgmlab-teste");
+
+  const pdf = await PDFDocument.load(bytes);
+  expect(pdf.getSubject()).toBe("23/11/2026 a 24/11/2026");
+  expect(pdf.getCreationDate().getTime()).toBe(issuedAt);
+  const text = pdf.getPages().map((page) => readPage(page).text).join("\n");
+  expect(text).toContain("02/12/2026 00:15");
+  expect(text).toContain("Laboratório\nDelta Lab");
+  expect(text).toContain("Total de acessos\n2");
+  expect(text).not.toMatch(/Demonstração|Dados sintéticos/i);
+  expect(document.body.textContent).toContain("Download do relatório iniciado.");
+});
+
+test("gera e baixa um relatório válido quando o recorte está vazio", async () => {
+  const download = observeDownload();
+  const load = vi.fn().mockResolvedValue({ status: "empty", analytics: report([]) });
+  await open(load);
+  act(() => button(pdfButton).click());
+  const { bytes } = await finishGeneration();
+
+  const pdf = await PDFDocument.load(bytes);
+  expect(pdf.getPageCount()).toBe(3);
+  expect(readPage(pdf.getPage(1)).text).toContain("Não houve acessos iniciados nem tempo de utilização");
+  expect(readPage(pdf.getPage(0)).text).not.toMatch(/Demonstração|Dados sintéticos/i);
+  expect(download.anchorClick).toHaveBeenCalledTimes(1);
+  expect(load).toHaveBeenCalledTimes(1);
+});
+
+test("bloqueia cliques simultâneos e conserva o recorte já capturado enquanto outro é aplicado", async () => {
+  const gate = deferred();
+  const { generateInstitutionalReport: generate } = await vi.importActual("../domain/reports");
+  generatePdf.mockImplementationOnce(async (input) => {
+    await gate.promise;
+    return generate(input);
+  });
+  const { anchors } = observeDownload();
+  const load = vi.fn(async (filters) => ({
+    status: "ready",
+    analytics: calculateSessionAnalytics(syntheticSessions, prepareAnalyticsFilters(filters)),
+  }));
+  await open(load);
+  act(() => {
+    const action = button(pdfButton);
+    action.click();
+    action.click();
+  });
+  const busy = button("Gerando relatório...");
+  expect(busy.disabled).toBe(true);
+  expect(busy.getAttribute("aria-busy")).toBe("true");
+  expect(busy.querySelector('[role="progressbar"]')).toBeTruthy();
+  expect(generatePdf).toHaveBeenCalledTimes(1);
+
+  edit("labId", "carnauba");
+  await click("Filtrar");
+  expect(cardValue("Total de acessos")).toBe("1");
+  expect(button("Gerando relatório...").disabled).toBe(true);
+  gate.resolve();
+  const { bytes } = await finishGeneration();
+
+  const pdf = await PDFDocument.load(bytes);
+  const scope = readPage(pdf.getPage(1)).text;
+  expect(scope).toContain("Laboratório\nTodos os laboratórios");
+  expect(scope).toContain("Total de acessos\n3");
+  expect(anchors).toHaveLength(1);
+  expect(button(pdfButton).disabled).toBe(false);
+  expect(load).toHaveBeenCalledTimes(2);
+});
+
+test("permite repetir depois de falha de geração preservando consulta e filtros", async () => {
+  const download = observeDownload();
+  const load = vi.fn().mockResolvedValue({ status: "ready", analytics: report() });
+  generatePdf.mockRejectedValueOnce(new Error("Falha sintética de geração"));
+  await open(load);
+
+  await click(pdfButton);
+  expect(document.body.textContent).toContain("Não foi possível gerar o relatório. Tente novamente.");
+  expect(document.body.textContent).not.toContain("Download do relatório iniciado.");
+  expect(download.anchorClick).not.toHaveBeenCalled();
+  expect(button(pdfButton).disabled).toBe(false);
+  expect(input("month").value).toBe("2026-11");
+  expect(cardValue("Total de acessos")).toBe("3");
+
+  act(() => button(pdfButton).click());
+  await finishGeneration();
+  expect(download.anchorClick).toHaveBeenCalledTimes(1);
+  expect(load).toHaveBeenCalledTimes(1);
+});
+
+test("trata falha ao iniciar o download sem informar sucesso e limpa os recursos temporários", async () => {
+  const download = observeDownload();
+  const load = vi.fn().mockResolvedValue({ status: "ready", analytics: report() });
+  let failedAnchor;
+  download.anchorClick.mockImplementationOnce(function () {
+    failedAnchor = this;
+    throw new Error("Falha sintética no download");
+  });
+  await open(load);
+
+  act(() => button(pdfButton).click());
+  await finishGeneration();
+  expect(document.body.textContent).toContain("Não foi possível iniciar o download do relatório. Tente novamente.");
+  expect(document.body.textContent).not.toContain("Download do relatório iniciado.");
+  expect(failedAnchor.isConnected).toBe(false);
+  await act(async () => vi.advanceTimersByTime(1000));
+  expect(download.revokeObjectURL).toHaveBeenCalledExactlyOnceWith("blob:sgmlab-teste");
+  expect(button(pdfButton).disabled).toBe(false);
+  expect(load).toHaveBeenCalledTimes(1);
 });

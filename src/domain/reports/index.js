@@ -8,12 +8,12 @@ export async function generateInstitutionalReport({ applied, issuedAt = Date.now
 }
 
 export function downloadInstitutionalReport({ bytes, filename }) {
-  const url = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
   const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  document.body.append(link);
+  const url = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
   try {
+    link.href = url;
+    link.download = filename;
+    document.body.append(link);
     link.click();
   } finally {
     link.remove();

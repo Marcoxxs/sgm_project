@@ -91,7 +91,9 @@ export function prepareInstitutionalReport({ applied, issuedAt, synthetic = fals
       issueLabel: formatDateTime(issuedAt),
       timeZone: ANALYTICS_TIME_ZONE,
       synthetic,
-      filename: `SGMLab-${synthetic ? "demonstracao-" : ""}${startKey}-a-${endKey}.pdf`,
+      filename: synthetic
+        ? `SGMLab-demonstracao-${startKey}-a-${endKey}.pdf`
+        : `SGMLab-Relatorio-${startKey}_a_${endKey}.pdf`,
       filters: {
         period: periodLabels[period.kind],
         course: selectedCourse,

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Alert, Box, Button, CircularProgress, Stack, Typography } from "@mui/material";
+import { Alert, Box, Button, CircularProgress, Snackbar, Stack, Typography } from "@mui/material";
 import PictureAsPdfOutlined from "@mui/icons-material/PictureAsPdfOutlined";
 import PageHeader from "../components/PageHeader";
 import DashboardFilters from "../components/dashboard/DashboardFilters";
@@ -8,6 +8,7 @@ import { analyticsCalendar, dateKey, localDay, prepareAnalyticsFilters, semester
 import { courseLabel } from "../domain/people/academicCatalog";
 import { labName } from "../domain/sessions/labs";
 import { formatDate } from "../domain/people/personUsage";
+import { downloadInstitutionalReport, generateInstitutionalReport } from "../domain/reports";
 import { createFirestoreAnalyticsRepository } from "../services/repositories/firestoreAnalyticsRepository";
 
 const defaultRepository = createFirestoreAnalyticsRepository();
@@ -92,6 +93,9 @@ export default function DashboardPage({ repository = defaultRepository }) {
   const [request, setRequest] = useState(() => createRequest(draft));
   const [settled, setSettled] = useState(null);
   const [filterError, setFilterError] = useState("");
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [reportFeedback, setReportFeedback] = useState(null);
+  const generatingReport = useRef(false);
   const pending = useRef(new Map());
 
   useEffect(() => {
@@ -111,7 +115,33 @@ export default function DashboardPage({ repository = defaultRepository }) {
     return () => { active = false; };
   }, [repository, request]);
 
-  const result = settled?.repository === repository && settled.request === request ? settled.result : loading;
+  const currentQuery = settled?.repository === repository && settled.request === request ? settled : null;
+  const result = currentQuery?.result ?? loading;
+  const canGenerate = result.status === "ready" || result.status === "empty";
+
+  async function generateReport() {
+    if (!canGenerate || generatingReport.current) return;
+    generatingReport.current = true;
+    setIsGenerating(true);
+    setReportFeedback(null);
+
+    let failure = "Não foi possível gerar o relatório. Tente novamente.";
+    try {
+      // A preparação copia o recorte concluído antes de carregar o renderizador.
+      const pdf = await generateInstitutionalReport({
+        applied: { filters: currentQuery.request.filters, result: currentQuery.result },
+        issuedAt: Date.now(),
+      });
+      failure = "Não foi possível iniciar o download do relatório. Tente novamente.";
+      downloadInstitutionalReport(pdf);
+      setReportFeedback({ severity: "success", message: "Download do relatório iniciado." });
+    } catch {
+      setReportFeedback({ severity: "error", message: failure });
+    } finally {
+      generatingReport.current = false;
+      setIsGenerating(false);
+    }
+  }
 
   const details = appliedDetails(request.filters);
 
@@ -129,10 +159,16 @@ export default function DashboardPage({ repository = defaultRepository }) {
     <Stack spacing={2.5}>
       <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} alignItems={{ xs: "flex-start", sm: "center" }} justifyContent="space-between">
         <PageHeader title="Dashboard" description="Análise de uso, ocupação e desempenho dos laboratórios." />
-        <Stack spacing={0.5} sx={{ flexShrink: 0 }}>
-          <Button variant="outlined" disabled aria-describedby="dashboard-pdf-status" startIcon={<PictureAsPdfOutlined />}>Gerar Relatório (PDF)</Button>
-          <Typography variant="caption" color="text.secondary" id="dashboard-pdf-status" align="center">Disponível em etapa posterior</Typography>
-        </Stack>
+        <Button
+          variant="outlined"
+          disabled={!canGenerate || isGenerating}
+          aria-busy={isGenerating}
+          onClick={generateReport}
+          startIcon={isGenerating ? <CircularProgress size={16} color="inherit" aria-hidden="true" /> : <PictureAsPdfOutlined />}
+          sx={{ flexShrink: 0 }}
+        >
+          {isGenerating ? "Gerando relatório..." : "Gerar Relatório (PDF)"}
+        </Button>
       </Stack>
       <DashboardFilters
         draft={draft}
@@ -154,6 +190,17 @@ export default function DashboardPage({ repository = defaultRepository }) {
           <ResultsState result={result} onRetry={() => setRequest({ ...request })} />
         </Stack>
       </Box>
+      <Snackbar
+        open={reportFeedback !== null}
+        autoHideDuration={6000}
+        onClose={(_, reason) => { if (reason !== "clickaway") setReportFeedback(null); }}
+      >
+        {reportFeedback ? (
+          <Alert severity={reportFeedback.severity} onClose={() => setReportFeedback(null)}>
+            {reportFeedback.message}
+          </Alert>
+        ) : null}
+      </Snackbar>
     </Stack>
   );
 }
