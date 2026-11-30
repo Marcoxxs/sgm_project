@@ -30,6 +30,5 @@ export const navigation = [
   {
     path: "/ajuda", label: "Ajuda", Icon: HelpOutline,
     description: "Orientações para o uso do SGMLab.",
-    details: "As perguntas frequentes e os contatos oficiais serão disponibilizados nesta seção.",
   },
 ];

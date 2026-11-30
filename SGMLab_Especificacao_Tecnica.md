@@ -96,9 +96,9 @@ Seletor **Aluno / Visitante**.
 
 ## 8. Registros — central de usuários
 
-Tabela **uma linha por pessoa cadastrada**, inclusive quem nunca acessou. Cabeçalho “Registros de Acesso”. Busca por nome, matrícula ou VIS, acionada pela lupa; filtros **Curso** e **Acessos** (Ordem alfabética padrão, Mais recentes, Mais antigos), aplicados pelo botão Filtrar; Limpar restaura defaults. Ordenação A–Z por padrão, inclusive resultados da busca.
+Tabela **uma linha por pessoa cadastrada**, inclusive quem nunca acessou. Cabeçalho “Registros de Acesso”. Busca por nome, matrícula ou VIS e filtros **Curso** e **Acessos** (Ordem alfabética padrão, Mais recentes, Mais antigos). **Filtrar** aplica a busca e os filtros. **Limpar filtros** restaura a lista inicial. Ordenação A–Z por padrão, inclusive resultados da busca.
 
-Colunas: **Nome | Matrícula | Laboratório | Computador | Último acesso**. Para visitantes, a coluna matrícula mostra o badge VIS. Para pessoas sem acesso, laboratório e computador exibem “—” e o último acesso exibe “Sem acessos”. Laboratório, computador e último acesso vêm da sessão mais recente da pessoa. O tempo de uso é apresentado nos detalhes individuais e integra o escopo do Dashboard e dos relatórios PDF, conforme os filtros de cada relatório. Sem botão de exportação ou atualização no topo; sem menu de reticências por linha.
+Colunas: **Nome | Matrícula/Código | Laboratório | Computador | Último acesso**. Para visitantes, a coluna Matrícula/Código mostra o badge VIS. Para pessoas sem acesso, laboratório e computador exibem “—” e o último acesso exibe “Sem acessos”. Laboratório, computador e último acesso vêm da sessão mais recente da pessoa. O tempo de uso é apresentado nos detalhes individuais e integra o escopo do Dashboard e dos relatórios PDF, conforme os filtros de cada relatório. Sem botão de exportação ou atualização no topo; sem menu de reticências por linha.
 
 **Clique no nome → Detalhes do Usuário:** cartão com identificação, curso/período/turno para aluno, total de acessos e tempo acumulado; botões **Editar dados** e **Voltar**. Histórico paginado, mais recente primeiro, com **Data | Laboratório | Computador | Entrada | Saída | Duração**. Sessão ativa mostra “Em andamento” em saída/duração conforme regra visual. Estado vazio explícito.
 
@@ -114,7 +114,7 @@ Colunas: **Nome | Matrícula | Laboratório | Computador | Último acesso**. Par
 
 A camada analítica, as consultas e as convenções do calendário estão descritas na [estrutura do Firestore](docs/firestore-structure.md#10-análise-de-utilização--etapa-08a).
 
-**Gráficos:** acessos por dia da semana (dia de início), distribuição de acessos por laboratório (contagens e percentuais), horários de maior movimento (horas de uso por faixa, calculadas por interseção), computadores mais utilizados (Top 5 por tempo acumulado, chave laboratório + PC). O gráfico mensal compara meses do intervalo selecionado, com contagem de sessões por mês; exibir quantidade de dias com operação registrada quando necessário para contextualizar diferenças.
+**Gráficos:** acessos por dia da semana (dia de início), distribuição de acessos por laboratório (contagens e percentuais), horários de maior movimento (horas de uso por faixa, calculadas por interseção), computadores mais utilizados (Top 5 por tempo acumulado, chave laboratório + PC). A evolução por semana ou mês é apresentada no PDF.
 
 **Percentual de ocupação:** somente se houver denominador válido: `tempo ocupado / tempo potencialmente disponível`, considerando 15 PCs no Delta e 24 no Carnaúba, horários de funcionamento definidos e períodos de manutenção conhecidos. Sem esses dados, usar **horas de uso** e **número de acessos**, não porcentagens fictícias. Evitar percentuais de crescimento sem período comparativo equivalente e dados suficientes.
 
@@ -134,7 +134,27 @@ Página de notas estilo **Notas Autoadesivas do Windows**, com cartões em cores
 
 ## 12. Ajuda
 
-Página estática com FAQ curto: iniciar/encerrar sessão; cadastrar; consultar histórico; manutenção; filtros e PDF; mural. Bloco **Contato e Suporte** com telefone e e-mail oficiais da coordenação, configuráveis e **não inventados**. Links `tel:` e `mailto:` somente quando os contatos reais forem fornecidos. Sem chatbot ou sistema de chamados.
+Página estática na rota protegida `/ajuda`, com manual de utilização e perguntas frequentes em seções expansíveis. O conteúdo abrange primeiros passos, mapas, sessões, manutenção, cadastros, registros, Dashboard, PDF e anotações. A legenda usa o catálogo de estados e a configuração dos mapas. A seção **Sobre o SGMLab** apresenta o contexto do projeto como Trabalho de Conclusão de Curso. Enquanto os contatos institucionais estiverem pendentes, a orientação de suporte é procurar o responsável pelo sistema ou a administração dos laboratórios. O conteúdo é carregado junto à aplicação e a página não consulta o Firestore.
+
+### Validação e aprovação da etapa 11
+
+O responsável aprovou visual e funcionalmente a página de Ajuda. A conferência manual
+confirmou a organização do conteúdo, os painéis expansíveis, a legenda dos estados
+dos computadores, as perguntas frequentes e a seção institucional. A identidade visual
+foi considerada consistente com os demais módulos.
+
+Na validação automatizada, `npm test` aprovou 146 testes e `npm run test:rules`
+aprovou 93 no emulador, totalizando 239. Os testes específicos da Ajuda cobrem a
+navegação, as seções principais, a expansão e o recolhimento, a legenda e o
+carregamento do conteúdo sem consultas próprias ao Firestore.
+
+### Fechamento do escopo funcional
+
+O encerramento da etapa 11 conclui a implementação das funcionalidades previstas
+nas etapas 01 a 11. A partir desse checkpoint, o escopo funcional fica congelado.
+As alterações posteriores se limitam a correções, segurança, estabilidade, desempenho,
+documentação e preparação para publicação. A etapa 12, Revisão final e publicação,
+depende de autorização do responsável.
 
 ## 13. Segurança, privacidade e confiabilidade
 
