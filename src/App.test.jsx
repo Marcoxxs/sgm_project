@@ -306,3 +306,101 @@ test("informa indisponibilidade do computador se entrar em manutenção durante 
   expect(repository.getSnapshot().sessions).toEqual([]);
   expect(repository.findPersonByIdentifier("00042")?.name).toBe("Aluno de teste");
 });
+
+function enterLookup(value) {
+  const input = document.querySelector('[role="dialog"] input');
+  const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+  act(() => {
+    setter.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+function deferredLookup() {
+  let resolve;
+  let reject;
+  const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
+
+function openLookup(repository) {
+  openFixture(repository);
+  click(container.querySelector('[data-computer-id="delta_01"]'));
+  click(button("Iniciar sessão"));
+}
+
+test("distingue rejeição assíncrona de matrícula inexistente e permite repetir", async () => {
+  const lookup = deferredLookup();
+  const repository = {
+    ...createMemoryLabRepository(),
+    findPersonByIdentifier: vi.fn().mockReturnValueOnce(lookup.promise).mockResolvedValueOnce(null),
+  };
+  openLookup(repository);
+  enterLookup("000123");
+  click(button("Consultar"));
+  expect(button("Consultando...").disabled).toBe(true);
+  expect(button("Confirmar início").disabled).toBe(true);
+  await act(async () => lookup.reject(new Error("rede")));
+  expect(document.querySelector('[role="dialog"] [role="alert"]').textContent).toMatch(/Não foi possível consultar/);
+  expect(button("Cadastrar aluno")).toBeUndefined();
+  await act(async () => button("Consultar").click());
+  expect(button("Cadastrar aluno")).toBeTruthy();
+});
+
+test("descarta consultas fora de ordem e invalida a confirmação ao editar o identificador", async () => {
+  const first = deferredLookup();
+  const second = deferredLookup();
+  const repository = {
+    ...createMemoryLabRepository(),
+    findPersonByIdentifier: vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise),
+    startSession: vi.fn(),
+  };
+  openLookup(repository);
+  enterLookup("000123");
+  click(button("Consultar"));
+  enterLookup("vis-0001");
+  click(button("Consultar"));
+  await act(async () => second.resolve({ id: "visitor", name: "Visitante atual", visitorCode: "VIS-0001" }));
+  await act(async () => first.resolve({ id: "student", name: "Aluno anterior", registration: "000123" }));
+
+  expect(document.querySelector('[role="dialog"]').textContent).toContain("Visitante atual");
+  expect(document.querySelector('[role="dialog"]').textContent).not.toContain("Aluno anterior");
+  expect(button("Confirmar início").disabled).toBe(false);
+  enterLookup("vis-0002");
+  click(button("Confirmar início"));
+  expect(button("Confirmar início").disabled).toBe(true);
+  expect(repository.startSession).not.toHaveBeenCalled();
+});
+
+test("fechar o modal invalida a consulta, inclusive ao reabrir o mesmo computador", async () => {
+  const lookup = deferredLookup();
+  const repository = { ...createMemoryLabRepository(), findPersonByIdentifier: () => lookup.promise };
+  openLookup(repository);
+  enterLookup("000123");
+  click(button("Consultar"));
+  click(document.querySelector('[role="dialog"] [aria-label="Fechar"]'));
+  click(container.querySelector('[data-computer-id="delta_01"]'));
+  click(button("Iniciar sessão"));
+  await act(async () => lookup.resolve(null));
+  expect(document.querySelector('[role="dialog"]').textContent).not.toContain("Aluno não encontrado");
+  expect(button("Confirmar início").disabled).toBe(true);
+});
+
+test("confirma a matrícula consultada e impede confirmações duplicadas enquanto a escrita está pendente", async () => {
+  const write = deferredLookup();
+  const repository = {
+    ...createMemoryLabRepository(),
+    findPersonByIdentifier: vi.fn().mockResolvedValue({ id: "student", name: "Aluno confirmado", registration: "000123" }),
+    startSession: vi.fn(() => write.promise),
+  };
+  openLookup(repository);
+  enterLookup("000123");
+  await act(async () => button("Consultar").click());
+  expect(document.querySelector('[role="dialog"]').textContent).toContain("Aluno confirmado");
+  act(() => {
+    button("Confirmar início").click();
+    button("Confirmar início").click();
+  });
+  expect(repository.startSession).toHaveBeenCalledExactlyOnceWith("delta_01", "student");
+  await act(async () => write.resolve());
+});

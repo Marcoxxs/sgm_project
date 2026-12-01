@@ -26,11 +26,18 @@ export function normalizePerson(input) {
 
 export function validatePerson(person, catalog) {
   const errors = {};
-  if (!person.name) errors.name = "Informe o nome completo.";
+  const nameLength = [...person.name].length;
+  const normalizedLength = [...person.nameNormalized].length;
+  if (!nameLength) errors.name = "Informe o nome completo.";
+  else if (nameLength < 3 || nameLength > 120) errors.name = "Use de 3 a 120 caracteres no nome.";
+  else if (normalizedLength < 3 || normalizedLength > 240) {
+    errors.name = "O nome precisa ter de 3 a 240 caracteres após a normalização. Confira os caracteres digitados.";
+  }
   if (person.type !== "student") return errors;
 
   if (!person.registration) errors.registration = "Informe a matrícula.";
   else if (!isRegistration(person.registration)) errors.registration = "Use apenas números na matrícula.";
+  else if (person.registration.length > 20) errors.registration = "Use até 20 dígitos na matrícula.";
 
   if (!person.course) errors.course = "Selecione o curso.";
   else if (!catalog.courses.some(({ id }) => id === person.course)) errors.course = "Selecione um curso da lista oficial.";

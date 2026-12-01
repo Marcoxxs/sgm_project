@@ -35,9 +35,16 @@ export function createStubAuthService(options = {}) {
       notify();
     },
 
-    fetchMonitor() {
-      if (monitorError) throw monitorError;
-      return monitor;
+    observeMonitor(_uid, onMonitor, onError) {
+      let active = true;
+      if (monitorError) onError(monitorError);
+      else if (typeof monitor?.then === "function") {
+        monitor.then(
+          (value) => { if (active) onMonitor(value); },
+          (error) => { if (active) onError(error); },
+        );
+      } else onMonitor(monitor);
+      return () => { active = false; };
     },
   };
 }

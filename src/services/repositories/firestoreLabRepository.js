@@ -1,11 +1,11 @@
 import {
-  collection, doc, getCountFromServer, getDoc, getDocsFromServer, limit, onSnapshot,
+  collection, doc, getCountFromServer, getDoc, getDocFromServer, getDocsFromServer, limit, onSnapshot,
   orderBy, query, runTransaction, serverTimestamp, startAfter, where,
 } from "firebase/firestore";
 import { academicCatalog } from "../../domain/people/academicCatalog";
 import {
   isRegistration, isVisitorCode, normalizeIdentifier, normalizePerson,
-  personIdentifier, PersonValidationError, validatePerson,
+  PersonValidationError, validatePerson,
 } from "../../domain/people/people";
 import { closedDurationSeconds, summarizePersonRecord } from "../../domain/people/personUsage";
 import {
@@ -135,6 +135,7 @@ function createSnapshot(state) {
   return Object.freeze({
     status: state.status,
     error: state.error,
+    peopleStatus: state.peopleStatus,
     computers: Object.freeze(state.computers),
     people: Object.freeze(state.people),
     sessions: Object.freeze(state.sessions),
@@ -167,10 +168,12 @@ export function createFirestoreLabRepository({ firestore, auth } = {}) {
   const personTotals = new Map();
   let visitorCounter = null;
   let loaded = { computers: false, people: false, sessions: false };
-  let state = { status: "idle", error: "", computers: [], people: [], sessions: [] };
+  const emptyState = { status: "idle", error: "", computers: [], people: [], sessions: [], peopleStatus: "loading" };
+  let state = emptyState;
   let snapshot = createSnapshot(state);
   let started = false;
   let stopTimer = null;
+  let peopleLoadTimeout = null;
   let unsubscribers = [];
 
   function services() {
@@ -221,17 +224,30 @@ export function createFirestoreLabRepository({ firestore, auth } = {}) {
 
   function startListeners() {
     const { db } = services();
+    peopleLoadTimeout = setTimeout(() => {
+      publish({ peopleStatus: "unconfirmed" });
+    }, 8000);
     unsubscribers = [
       onSnapshot(collection(db, COMPUTERS), (result) => {
         computers.clear();
         result.forEach((entry) => computers.set(entry.id, mapComputer(entry.id, entry.data())));
         settleLoaded("computers");
       }, failSync),
-      onSnapshot(collection(db, PEOPLE), (result) => {
+      onSnapshot(collection(db, PEOPLE), { includeMetadataChanges: true }, (result) => {
         people.clear();
         result.forEach((entry) => people.set(entry.id, mapPerson(entry.id, entry.data())));
+        if (!result.metadata.fromCache) {
+          clearTimeout(peopleLoadTimeout);
+          state = { ...state, peopleStatus: "ready" };
+        } else if (state.peopleStatus === "ready") {
+          state = { ...state, peopleStatus: "unconfirmed" };
+        }
         settleLoaded("people");
-      }, failSync),
+      }, (error) => {
+        clearTimeout(peopleLoadTimeout);
+        state = { ...state, peopleStatus: error.code === "permission-denied" ? "forbidden" : "error" };
+        failSync(error);
+      }),
       onSnapshot(query(collection(db, SESSIONS), where("status", "==", "active")), (result) => {
         activeSessions.clear();
         result.forEach((entry) => activeSessions.set(entry.id, mapSession(entry.id, entry.data())));
@@ -250,6 +266,7 @@ export function createFirestoreLabRepository({ firestore, auth } = {}) {
   }
 
   function stopListeners() {
+    clearTimeout(peopleLoadTimeout);
     unsubscribers.forEach((unsubscribe) => unsubscribe());
     unsubscribers = [];
     people.clear();
@@ -260,7 +277,7 @@ export function createFirestoreLabRepository({ firestore, auth } = {}) {
     personTotals.clear();
     visitorCounter = null;
     loaded = { computers: false, people: false, sessions: false };
-    state = { status: "idle", error: "", computers: [], people: [], sessions: [] };
+    state = emptyState;
     snapshot = createSnapshot(state);
     started = false;
   }
@@ -529,14 +546,12 @@ export function createFirestoreLabRepository({ firestore, auth } = {}) {
       if (!isRegistration(identifier) && !isVisitorCode(identifier)) {
         throw new LabOperationError("Informe uma matrícula numérica ou um código de visitante no formato VIS-0001.");
       }
-      const cached = snapshot.people.find((person) => person.active && personIdentifier(person) === identifier);
-      if (cached) return cached;
       return guarded(async () => {
         const { db } = services();
         const keyId = `${isRegistration(identifier) ? "student" : "visitor"}_${identifier}`;
-        const key = await getDoc(doc(db, PERSON_KEYS, keyId));
+        const key = await getDocFromServer(doc(db, PERSON_KEYS, keyId));
         if (!key.exists()) return null;
-        const result = await getDoc(doc(db, PEOPLE, key.data().personId));
+        const result = await getDocFromServer(doc(db, PEOPLE, key.data().personId));
         if (!result.exists() || result.data().active === false) return null;
         return mapPerson(result.id, result.data());
       });

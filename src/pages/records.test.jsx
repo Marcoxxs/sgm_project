@@ -443,3 +443,16 @@ test("integra Home, Registros e edição preservando o histórico", () => {
   click(formButton("Filtrar"));
   expect(listedNames()).toEqual(["Integração Atualizada"]);
 });
+
+test.each([
+  ["loading", "Carregando registro"],
+  ["ready", "Pessoa não encontrada"],
+  ["error", "Não foi possível consultar o registro"],
+  ["forbidden", "Acesso ao registro negado"],
+  ["unconfirmed", "Não foi possível consultar o registro"],
+])("interpreta o estado cadastral %s em acesso direto aos detalhes", (peopleStatus, title) => {
+  const repository = createMemoryLabRepository();
+  const snapshot = { ...repository.getSnapshot(), peopleStatus };
+  openRoute("/registros/consulta-direta", { ...repository, getSnapshot: () => snapshot });
+  expect(container.querySelector("main h1").textContent).toBe(title);
+});

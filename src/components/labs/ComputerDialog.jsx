@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle,
   IconButton, Stack, TextField, Typography,
@@ -42,56 +42,112 @@ export default function ComputerDialog({
   const [missingRegistration, setMissingRegistration] = useState("");
   const [notice, setNotice] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [searching, setSearching] = useState(false);
+  const searchRequest = useRef(null);
+  const operationPending = useRef(false);
+  const currentIdentifier = useRef(identifier);
+  const confirmedPerson = useRef(initialPerson ?? null);
+
+  useEffect(() => () => {
+    searchRequest.current = null;
+  }, []);
+
   const status = computerStatus[computer.status];
   const maintenance = computer.status === "maintenance";
 
   function perform(operation, after) {
+    if (operationPending.current) return;
+    operationPending.current = true;
     setNotice(null);
-    settle(operation, {
-      onPending: setBusy,
+    const pending = settle(operation, {
+      onPending: (pending) => {
+        operationPending.current = pending;
+        setBusy(pending);
+      },
       onSuccess: after,
       onFailure: (error) => setNotice(error instanceof LabOperationError
         ? { severity: "warning", text: error.message }
         : { severity: "error", text: "Não foi possível concluir a operação. Tente novamente." }),
     });
+    if (!pending) operationPending.current = false;
   }
 
   function returnToActions() {
+    cancelSearch();
+    currentIdentifier.current = "";
     setLookup(false);
     setIdentifier("");
-    setPerson(null);
+    clearConfirmation();
     setNotice(null);
+  }
+
+  function clearConfirmation() {
+    confirmedPerson.current = null;
+    setPerson(null);
+  }
+
+  function cancelSearch() {
+    searchRequest.current = null;
+    setSearching(false);
+  }
+
+  function close() {
+    if (operationPending.current) return;
+    searchRequest.current = null;
+    onClose();
   }
 
   function search(event) {
     event.preventDefault();
-    setPerson(null);
-    perform(() => {
-      const value = normalizeIdentifier(identifier);
-      return settle(() => repository.findPersonByIdentifier(value), {
-        onSuccess: (match) => {
-          if (!match && isRegistration(value)) {
-            setMissingRegistration(value);
-            return;
-          }
-          if (!match) throw new LabOperationError("Código de visitante não encontrado. Confira o código ou faça o cadastro pela página Cadastros.");
+    const value = normalizeIdentifier(currentIdentifier.current);
+    if (operationPending.current || searchRequest.current || !value) return;
+    const request = {};
+    searchRequest.current = request;
+    clearConfirmation();
+    setNotice(null);
+
+    function finish() {
+      if (searchRequest.current !== request) return false;
+      cancelSearch();
+      return true;
+    }
+
+    settle(() => repository.findPersonByIdentifier(value), {
+      onPending: (pending) => {
+        if (searchRequest.current === request) setSearching(pending);
+      },
+      onSuccess: (match) => {
+        if (!finish()) return;
+        if (match && personIdentifier(match) === value) {
+          confirmedPerson.current = match;
           setPerson(match);
-        },
-        onFailure: (error) => {
-          throw error;
-        },
-      });
+        } else if (match) {
+          setNotice({ severity: "error", text: "O identificador retornado mudou. Faça uma nova consulta." });
+        } else if (isRegistration(value)) setMissingRegistration(value);
+        else setNotice({
+          severity: "warning",
+          text: "Código de visitante não encontrado. Confira o código ou faça o cadastro pela página Cadastros.",
+        });
+      },
+      onFailure: (error) => {
+        if (!finish()) return;
+        setNotice({
+          severity: error instanceof LabOperationError && !error.cause ? "warning" : "error",
+          text: error instanceof LabOperationError
+            ? error.message : "Não foi possível consultar o usuário. Tente novamente.",
+        });
+      },
     });
   }
 
   return (
-    <Dialog open onClose={onClose} fullWidth maxWidth="xs" aria-labelledby="computer-dialog-title">
+    <Dialog open onClose={close} fullWidth maxWidth="xs" aria-labelledby="computer-dialog-title">
       <DialogTitle component="div" sx={{ pr: 7, position: "relative" }}>
         <Typography variant="body2" color="text.secondary">{lab.name}</Typography>
         <Typography id="computer-dialog-title" component="h2" variant="h2">
           {missingRegistration ? "Aluno não encontrado" : lookup ? `Iniciar sessão · ${formatComputer(computer.number)}` : formatComputer(computer.number)}
         </Typography>
-        <IconButton aria-label="Fechar" onClick={onClose} sx={{ position: "absolute", top: 12, right: 12 }}>
+        <IconButton aria-label="Fechar" disabled={busy} onClick={close} sx={{ position: "absolute", top: 12, right: 12 }}>
           <Close />
         </IconButton>
       </DialogTitle>
@@ -114,14 +170,17 @@ export default function ComputerDialog({
                   size="small"
                   label="Matrícula ou código de visitante"
                   value={identifier}
+                  disabled={busy}
                   onChange={(event) => {
+                    cancelSearch();
+                    currentIdentifier.current = event.target.value;
                     setIdentifier(event.target.value);
-                    setPerson(null);
+                    clearConfirmation();
                     setNotice(null);
                   }}
                 />
-                <Button type="submit" variant="outlined" disabled={!identifier.trim() || busy} sx={{ alignSelf: "flex-start" }}>
-                  Consultar
+                <Button type="submit" variant="outlined" disabled={!identifier.trim() || busy || searching} sx={{ alignSelf: "flex-start" }}>
+                  {searching ? "Consultando..." : "Consultar"}
                 </Button>
               </Stack>
               {person && (
@@ -180,17 +239,21 @@ export default function ComputerDialog({
         </DialogActions>
       ) : lookup && (
         <DialogActions>
-          <Button onClick={returnToActions}>Voltar</Button>
+          <Button disabled={busy} onClick={returnToActions}>Voltar</Button>
           <Button
             variant="contained"
-            disabled={!person || busy}
-            onClick={() => perform(
-              () => repository.startSession(computer.id, person.id),
-              () => {
-                returnToActions();
-                onSuccess("Sessão iniciada.");
-              },
-            )}
+            disabled={!person || busy || searching}
+            onClick={() => {
+              const match = confirmedPerson.current;
+              if (searchRequest.current || !match || personIdentifier(match) !== normalizeIdentifier(currentIdentifier.current)) return;
+              perform(
+                () => repository.startSession(computer.id, match.id),
+                () => {
+                  returnToActions();
+                  onSuccess("Sessão iniciada.");
+                },
+              );
+            }}
           >
             Confirmar início
           </Button>

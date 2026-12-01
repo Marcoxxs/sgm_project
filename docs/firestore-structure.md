@@ -155,9 +155,12 @@ Também confirmou o cancelamento da exclusão, a exclusão mediante confirmaçã
 as mensagens de sucesso e a ordenação e apresentação visual dos cards. A identidade
 visual e o funcionamento do módulo foram aprovados.
 
-**Pendente para a revisão final.** A verificação manual da sincronização e das
-permissões entre dois monitores distintos no Firebase real permanece pendente.
-Esses cenários foram exercitados no emulador.
+**Complemento da etapa 12B.** No Firebase real, o responsável confirmou o
+compartilhamento e a persistência entre duas contas distintas e a exibição dos
+controles de edição e exclusão somente para o autor. A sincronização simultânea
+entre duas janelas continua sem verificação manual. A sincronização e as
+restrições de autorização foram exercitadas no emulador.
+Consulte o [registro de validação da etapa 12B](firebase-hosting.md#estado-da-preparação).
 
 ## 3. Concorrência e integridade
 
@@ -342,9 +345,10 @@ sessão e prioriza a versão encerrada com duração válida.
    `startedAt ASC`. Recupera sobreposições anteriores sem ler documentos que não
    possam contribuir com tempo no período. Requer índice composto na coleção
    `sessions`, escopo `COLLECTION`, campos `endedAt ASCENDING` e
-   `startedAt ASCENDING`. A definição está no repositório e a publicação aguarda
-   autorização. O emulador valida consultas e permissões, mas não confirma a
-   disponibilidade desse índice no Firebase real.
+   `startedAt ASCENDING`. A definição está versionada em `firestore.indexes.json`. O responsável
+   confirmou a criação e a ativação desse índice no projeto `sgmlab-uespi`
+   antes da etapa 08B. O emulador valida consultas e permissões. A etapa 12B
+   não realizou nova conferência no Firebase real.
 
 As duas consultas têm conjuntos disjuntos por `startedAt` e usam leituras do servidor,
 páginas de até 250 documentos e cursor pela última referência de snapshot. O limite

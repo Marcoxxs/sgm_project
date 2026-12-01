@@ -14,5 +14,10 @@
       "enabled": false
     },
     "singleProjectMode": true
+  },
+  "hosting": {
+    "public": "dist",
+    "ignore": ["**/.*", "**/node_modules/**", "**/*.map"],
+    "rewrites": [{ "source": "**", "destination": "/index.html" }]
   }
 }

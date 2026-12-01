@@ -43,7 +43,7 @@ function Field({ label, value }) {
 export default function PersonDetailsPage({ repository }) {
   const { personId } = useParams();
   const navigate = useNavigate();
-  const { status: syncStatus, error: syncError } = useSyncExternalStore(repository.subscribe, repository.getSnapshot);
+  const { status: syncStatus, error: syncError, peopleStatus } = useSyncExternalStore(repository.subscribe, repository.getSnapshot);
   const person = repository.getPersonById(personId);
   const usage = person ? repository.getPersonUsage(personId) : null;
   const historyError = repository.getPersonHistoryError?.(personId) ?? "";
@@ -98,7 +98,24 @@ export default function PersonDetailsPage({ repository }) {
     navigate("/registros");
   }
 
-  if (syncStatus === "loading" || (syncStatus === "idle" && !person && repository.watchPersonHistory)) {
+  const forbidden = peopleStatus === "forbidden";
+  const failed = peopleStatus === "error" || (!peopleStatus && syncStatus === "error");
+  if (forbidden || (!person && (failed || peopleStatus === "unconfirmed"))) {
+    return (
+      <Stack spacing={3}>
+        <Button startIcon={<ArrowBack />} onClick={goBack} sx={{ alignSelf: "flex-start" }}>
+          Voltar
+        </Button>
+        <PageHeader title={forbidden ? "Acesso ao registro negado" : "Não foi possível consultar o registro"} />
+        <Alert severity="error">
+          {syncError || "A consulta ao servidor ainda não foi confirmada. Verifique sua conexão."}
+        </Alert>
+      </Stack>
+    );
+  }
+
+  if (peopleStatus === "loading" || (!peopleStatus && (syncStatus === "loading"
+    || (syncStatus === "idle" && !person && repository.watchPersonHistory)))) {
     return (
       <Stack spacing={3}>
         <Button startIcon={<ArrowBack />} onClick={() => navigate("/registros")} sx={{ alignSelf: "flex-start" }}>

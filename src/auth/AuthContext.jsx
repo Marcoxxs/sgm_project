@@ -28,24 +28,22 @@ function authorizationErrorMessage(error) {
   return "Não foi possível verificar sua autorização de monitor. Tente novamente.";
 }
 
-// Aceita resultado síncrono (usado em testes e pré-carregamento) ou Promise (SDK real).
-function settleMaybeAsync(value, onValue, onError) {
-  if (value && typeof value.then === "function") {
-    value.then(onValue).catch(onError);
-    return;
-  }
-  onValue(value);
-}
-
 export function AuthProvider({ authService = firebaseAuthService, children }) {
   const configuration = authService.getConfiguration();
   const [status, setStatus] = useState(configuration.configured ? "initializing" : "unconfigured");
   const [session, setSession] = useState(emptySession);
   const requestRef = useRef(0);
+  const stopMonitorRef = useRef(null);
+
+  const stopAuthorization = useCallback(() => {
+    requestRef.current += 1;
+    stopMonitorRef.current?.();
+    stopMonitorRef.current = null;
+  }, []);
 
   const loadAuthorization = useCallback((user) => {
-    const request = requestRef.current + 1;
-    requestRef.current = request;
+    stopAuthorization();
+    const request = requestRef.current;
     setStatus("authorizing");
     setSession({ user, monitor: null, error: "" });
 
@@ -63,11 +61,11 @@ export function AuthProvider({ authService = firebaseAuthService, children }) {
     };
 
     try {
-      settleMaybeAsync(authService.fetchMonitor(user.uid), apply, fail);
+      stopMonitorRef.current = authService.observeMonitor(user.uid, apply, fail);
     } catch (error) {
       fail(error);
     }
-  }, [authService]);
+  }, [authService, stopAuthorization]);
 
   useEffect(() => {
     if (!configuration.configured) return undefined;
@@ -77,7 +75,7 @@ export function AuthProvider({ authService = firebaseAuthService, children }) {
       unsubscribe = authService.observe((user) => {
         if (!active) return;
         if (!user) {
-          requestRef.current += 1;
+          stopAuthorization();
           setSession(emptySession);
           setStatus("signedOut");
           return;
@@ -91,8 +89,9 @@ export function AuthProvider({ authService = firebaseAuthService, children }) {
     return () => {
       active = false;
       unsubscribe?.();
+      stopAuthorization();
     };
-  }, [authService, configuration.configured, loadAuthorization]);
+  }, [authService, configuration.configured, loadAuthorization, stopAuthorization]);
 
   const login = useCallback((email, password) => authService.signIn(email, password), [authService]);
   const logout = useCallback(() => authService.signOut(), [authService]);

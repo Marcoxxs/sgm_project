@@ -1,14 +1,36 @@
 import { onAuthStateChanged, signInWithEmailAndPassword, signOut } from "firebase/auth";
-import { doc, getDoc } from "firebase/firestore";
+import { doc, onSnapshot } from "firebase/firestore";
 import { getFirebaseServices } from "./app";
 import { firebaseConfiguration } from "./config";
 
 // A coleção monitors é a única fonte de autorização: pertencer ao Firebase Authentication
 // não garante acesso ao SGMLab. A criação/ativação é feita por administração confiável.
-async function fetchMonitor(uid) {
+function observeMonitor(uid, onMonitor, onError) {
   const { db } = getFirebaseServices();
-  const snapshot = await getDoc(doc(db, "monitors", uid));
-  return snapshot.exists() ? { uid, ...snapshot.data() } : null;
+  let serverConfirmed = false;
+  const timeout = setTimeout(() => onError({ code: "unavailable" }), 8000);
+  let unsubscribe;
+  try {
+    unsubscribe = onSnapshot(doc(db, "monitors", uid), { includeMetadataChanges: true }, (snapshot) => {
+      if (snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites) {
+        if (serverConfirmed) onError({ code: "unavailable" });
+        return;
+      }
+      serverConfirmed = true;
+      clearTimeout(timeout);
+      onMonitor(snapshot.exists() ? snapshot.data() : null);
+    }, (error) => {
+      clearTimeout(timeout);
+      onError(error);
+    });
+  } catch (error) {
+    clearTimeout(timeout);
+    throw error;
+  }
+  return () => {
+    clearTimeout(timeout);
+    unsubscribe();
+  };
 }
 
 export const firebaseAuthService = Object.freeze({
@@ -31,5 +53,5 @@ export const firebaseAuthService = Object.freeze({
     await signOut(auth);
   },
 
-  fetchMonitor,
+  observeMonitor,
 });

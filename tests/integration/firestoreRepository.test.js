@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { initializeTestEnvironment } from "@firebase/rules-unit-testing";
-import { collection, doc, getDocs, Timestamp, writeBatch } from "firebase/firestore";
+import { collection, doc, getDocs, onSnapshot, Timestamp, writeBatch } from "firebase/firestore";
 import { createComputers } from "../../src/domain/sessions/labs";
 import { createFirestoreAnalyticsRepository } from "../../src/services/repositories/firestoreAnalyticsRepository";
 import { createFirestoreLabRepository } from "../../src/services/repositories/firestoreLabRepository";
@@ -101,6 +101,25 @@ function studentDraft(overrides = {}) {
   };
 }
 
+it("o próprio monitor recebe desativação e remoção do cadastro em tempo real", async () => {
+  const db = environment.authenticatedContext("monitor-a").firestore();
+  const observed = [];
+  const errors = [];
+  cleanups.push(onSnapshot(doc(db, "monitors/monitor-a"), { includeMetadataChanges: true }, (snapshot) => {
+    if (!snapshot.metadata.fromCache) observed.push(snapshot.data()?.active ?? null);
+  }, (error) => errors.push(error)));
+  await waitFor(() => observed.includes(true), "autorização inicial não chegou");
+  await environment.withSecurityRulesDisabled(async (context) => {
+    const adminDb = context.firestore();
+    const ref = doc(adminDb, "monitors/monitor-a");
+    await writeBatch(adminDb).update(ref, { active: false }).commit();
+    await waitFor(() => observed.includes(false), "desativação não chegou");
+    await writeBatch(adminDb).delete(ref).commit();
+    await waitFor(() => observed.includes(null), "remoção não chegou");
+  });
+  expect(errors).toEqual([]);
+});
+
 describe("cadastros persistidos", () => {
   it("cadastra aluno preservando zeros à esquerda e recarrega de outra instância", async () => {
     const repository = await openRepository();
@@ -112,6 +131,16 @@ describe("cadastros persistidos", () => {
     const reloaded = await openRepository("monitor-b");
     await waitFor(() => reloaded.getPersonById(person.id), "pessoa não persistiu");
     expect(reloaded.getPersonById(person.id).registration).toBe("000123");
+  });
+
+  it("aceita os limites de nome, nome normalizado e matrícula no Firestore", async () => {
+    const repository = await openRepository();
+    const registration = "0".repeat(19) + "1";
+    const person = await repository.createPerson(studentDraft({ name: "Á".repeat(120), registration }));
+    await expect(repository.findPersonByIdentifier(registration)).resolves.toMatchObject({ id: person.id });
+    await expect(repository.findPersonByIdentifier("999")).resolves.toBeNull();
+    await expect(repository.createPerson(studentDraft({ name: "각".repeat(80) })))
+      .resolves.toMatchObject({ name: "각".repeat(80) });
   });
 
   it("rejeita matrícula duplicada e cadastros simultâneos com a mesma matrícula", async () => {

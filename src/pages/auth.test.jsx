@@ -220,3 +220,81 @@ test("logout encerra a sessão e retorna para o login", async () => {
   expect(container.querySelector("h1")?.textContent).toBe("Acesso ao sistema");
   expect(container.querySelector("nav[aria-label='Navegação principal']")).toBeNull();
 });
+
+function openObservedSession(repository) {
+  const active = new Map();
+  const stopped = [];
+  let accountChanged;
+  const authService = {
+    ...createStubAuthService(),
+    observe(listener) {
+      accountChanged = listener;
+      listener({ uid: "monitor-a" });
+      return () => { accountChanged = null; };
+    },
+    observeMonitor(uid, onMonitor, onError) {
+      const watch = { onMonitor, onError };
+      expect(active.has(uid)).toBe(false);
+      active.set(uid, watch);
+      return () => {
+        active.delete(uid);
+        stopped.push(uid);
+      };
+    },
+  };
+  window.history.replaceState(null, "", "/");
+  act(() => root.render(<App repository={repository} authService={authService} />));
+  return { active, stopped, changeAccount: (user) => act(() => accountChanged(user)) };
+}
+
+test.each([null, { name: "Monitor A", active: false }])(
+  "bloqueia a aba e encerra inscrições operacionais quando a autorização passa a %j",
+  (revoked) => {
+    let operationalWatches = 0;
+    const repository = createMemoryLabRepository();
+    const { active, stopped, changeAccount } = openObservedSession({
+      ...repository,
+      subscribe(listener) {
+        operationalWatches++;
+        const stop = repository.subscribe(listener);
+        return () => { operationalWatches--; stop(); };
+      },
+    });
+    const watch = active.get("monitor-a");
+    act(() => watch.onMonitor({ name: "Monitor A", active: true }));
+    expect(operationalWatches).toBe(1);
+    expect(container.querySelectorAll("[data-computer-id]")).toHaveLength(15);
+    act(() => watch.onMonitor(revoked));
+    expect(container.textContent).toContain("Acesso não autorizado");
+    expect(container.textContent).not.toContain("Monitor A");
+    expect(container.querySelectorAll("[data-computer-id]")).toHaveLength(0);
+    expect(operationalWatches).toBe(0);
+    changeAccount(null);
+    expect(active.size).toBe(0);
+    expect(stopped).toEqual(["monitor-a"]);
+  },
+);
+
+test("troca de conta descarta dados e eventos anteriores e distingue falha temporária", () => {
+  const repository = createMemoryLabRepository();
+  const { active, stopped, changeAccount } = openObservedSession(repository);
+  const previous = active.get("monitor-a");
+  act(() => previous.onMonitor({ name: "Monitor A", active: true }));
+  act(() => container.querySelector('[data-computer-id="delta_01"]').click());
+  expect(document.querySelector('[role="dialog"]')).toBeTruthy();
+
+  changeAccount({ uid: "monitor-b" });
+  expect(stopped).toEqual(["monitor-a"]);
+  expect(active.size).toBe(1);
+  act(() => previous.onMonitor({ name: "Monitor A", active: true }));
+  expect(container.textContent).not.toContain("Monitor A");
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  const current = active.get("monitor-b");
+  act(() => current.onError({ code: "unavailable" }));
+  expect(container.textContent).toContain("Verifique a conexão");
+  expect(container.textContent).not.toContain("Acesso não autorizado");
+  act(() => current.onMonitor({ name: "Monitor B", active: true }));
+  expect(container.textContent).toContain("Monitor B");
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(active.size).toBe(1);
+});
