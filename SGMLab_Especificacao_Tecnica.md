@@ -46,11 +46,13 @@ Os nomes abaixo são uma proposta consistente; ajustar somente após auditar o r
 
 `type: 'student'|'visitor'`, `name`, `nameNormalized`, `registration` (string numérica, somente aluno), `visitorCode` (string VIS-XXXX, somente visitante), `course`, `academicPeriod`, `courseShift` (somente aluno), `createdAt`, `updatedAt`, `createdBy`, `active`.
 
+A projeção do último acesso (`lastSessionId`, `lastAccessAt`, `lastLabId`, `lastPcNumber`) é atualizada na mesma transação que inicia a sessão. A contagem de acessos e o tempo acumulado são calculados a partir de `sessions`, sem persistir `accessCount` ou `totalSeconds` em `people`.
+
 **Unicidade:** usar índices auxiliares com IDs determinísticos, por exemplo `personKeys/student_<matricula>` e `personKeys/visitor_<codigo>`, criados/atualizados em transação junto ao cadastro. Pesquisa prévia na interface não substitui garantia transacional. Matrícula como string para preservar zeros à esquerda. Código VIS gerado por transação/contador ou identificador sem colisão, não pelo número de documentos carregados.
 
 ### 5.2 `sessions/{sessionId}`
 
-`personId`, `labId: 'delta'|'carnauba'`, `pcNumber`, `startedAt`, `endedAt|null`, `status: 'active'|'closed'`, `startedBy`, `endedBy`, `createdAt`, `updatedAt`. `durationSeconds` pode ser persistido no fechamento como conveniência, mas deve ser validado/recalculável a partir dos timestamps. Preservar o laboratório e PC históricos em cada sessão. Não apagar sessões ao editar pessoas.
+`personId`, `labId: 'delta'|'carnauba'`, `pcNumber`, `startedAt`, `endedAt|null`, `status: 'active'|'closed'`, `startedBy`, `endedBy`, `createdAt`, `updatedAt`. A duração é derivada de `startedAt` e `endedAt`, gravados pelo servidor. `durationSeconds` não é persistido. Preservar o laboratório e PC históricos em cada sessão. Não apagar sessões ao editar pessoas.
 
 ### 5.3 `computers/{labId_pcNumber}`
 
@@ -62,11 +64,11 @@ Os nomes abaixo são uma proposta consistente; ajustar somente após auditar o r
 
 ### 5.5 `notes/{noteId}`
 
-`title`, `body`, `color` (paleta permitida), `authorUid`, `authorDisplayName` (snapshot de exibição), `createdAt`, `updatedAt`. Mural compartilhado, sem respostas ou notificações. Edição/exclusão por autor ou regra administrativa explicitamente definida; para MVP, preferir somente autor.
+`title`, `body`, `color` (paleta permitida), `authorUid`, `authorDisplayName` (snapshot de `monitors/{uid}.name`), `createdAt`, `updatedAt`. A leitura é compartilhada entre monitores ativos. A edição e a exclusão são exclusivas do autor.
 
 ### 5.6 `monitors/{uid}` e `personKeys/{key}`
 
-`monitors`: `displayName`, `email`, `active`, `createdAt`. `personKeys`: `personId`, `kind`, `createdAt`. Proteger criação/alteração por mecanismo administrativo confiável. As regras do Firestore devem impedir que usuários comuns se tornem administradores ou criem credenciais autorizadas.
+`monitors`: `name`, `email`, `active`, `createdAt`. `personKeys`: `personId`, `kind`, `createdAt`. Proteger criação/alteração por mecanismo administrativo confiável. As regras do Firestore devem impedir que usuários comuns se tornem administradores ou criem credenciais autorizadas.
 
 **Índices:** criar os índices compostos que as consultas realmente exigirem, após implementar consultas por intervalo, laboratório, status e ordenação. Documentar regras e índices no repositório.
 
@@ -94,9 +96,9 @@ Seletor **Aluno / Visitante**.
 
 ## 8. Registros — central de usuários
 
-Tabela **uma linha por pessoa cadastrada**, inclusive quem nunca acessou. Cabeçalho “Registros de Acesso”. Busca por nome, matrícula ou VIS, acionada pela lupa; filtros **Curso** e **Acessos** (Ordem alfabética padrão, Mais recentes, Mais antigos), aplicados pelo botão Filtrar; Limpar restaura defaults. Ordenação A–Z por padrão, inclusive resultados da busca.
+Tabela **uma linha por pessoa cadastrada**, inclusive quem nunca acessou. Cabeçalho “Registros de Acesso”. Busca por nome, matrícula ou VIS e filtros **Curso** e **Acessos** (Ordem alfabética padrão, Mais recentes, Mais antigos). **Filtrar** aplica a busca e os filtros. **Limpar filtros** restaura a lista inicial. Ordenação A–Z por padrão, inclusive resultados da busca.
 
-Colunas: **Nome | Matrícula | Laboratório | Computador | Último acesso | Tempo total**. Para visitantes, coluna matrícula mostra badge VIS; para zero acessos, “—”, “Sem acessos” e “0h”. Laboratório/PC/último acesso vêm da sessão mais recente da pessoa; tempo total soma sessões encerradas. Sem botão de exportação ou atualização no topo; sem menu de reticências por linha.
+Colunas: **Nome | Matrícula/Código | Laboratório | Computador | Último acesso**. Para visitantes, a coluna Matrícula/Código mostra o badge VIS. Para pessoas sem acesso, laboratório e computador exibem “—” e o último acesso exibe “Sem acessos”. Laboratório, computador e último acesso vêm da sessão mais recente da pessoa. O tempo de uso é apresentado nos detalhes individuais e integra o escopo do Dashboard e dos relatórios PDF, conforme os filtros de cada relatório. Sem botão de exportação ou atualização no topo; sem menu de reticências por linha.
 
 **Clique no nome → Detalhes do Usuário:** cartão com identificação, curso/período/turno para aluno, total de acessos e tempo acumulado; botões **Editar dados** e **Voltar**. Histórico paginado, mais recente primeiro, com **Data | Laboratório | Computador | Entrada | Saída | Duração**. Sessão ativa mostra “Em andamento” em saída/duração conforme regra visual. Estado vazio explícito.
 
@@ -104,13 +106,15 @@ Colunas: **Nome | Matrícula | Laboratório | Computador | Último acesso | Temp
 
 ## 9. Dashboard — regras matemáticas
 
-**Filtros:** período (semana/mês/semestre/personalizado), curso, laboratório, turno de utilização e, em opções avançadas, faixa de horário. Botões Aplicar filtros e Limpar. Turno de utilização é definido pelo relógio da sessão, **não** pelo turno acadêmico do aluno. Definir e documentar horários exatos de manhã/tarde/noite antes da implementação.
+**Filtros:** período (semana/mês/semestre/personalizado), curso, laboratório, turno de utilização e, em opções avançadas, faixa de horário. Botões Filtrar e Limpar filtros. O turno de utilização segue o relógio local. As convenções analíticas do SGMLab são manhã [06h, 12h), tarde [12h, 18h) e noite [18h, 00h). A madrugada entra nos totais quando todos os turnos estão incluídos. Os semestres abrangem janeiro a junho e julho a dezembro. Essas convenções servem aos recortes analíticos. A definição dos horários oficiais de funcionamento continua pendente.
 
-**Regra de base:** acesso = sessão iniciada no intervalo selecionado. Usuários distintos = conjunto de `personId` dessas sessões. Duração/ocupação = interseção temporal de cada sessão encerrada com a janela filtrada; não atribuir a novembro horas que ocorreram em dezembro. Para sessões abertas, indicadores de duração consolidada consideram apenas parte encerrada; exibir acessos ativos separadamente se necessário. O filtro por curso consulta a associação do usuário; decidir se relatórios históricos refletem o curso atual (MVP) ou snapshot do curso no momento da sessão (mais fiel historicamente); **recomendação: gravar snapshot mínimo de curso/turno na sessão** para consistência temporal.
+**Regra de base:** cada acesso corresponde a uma sessão iniciada no recorte temporal e de horários que atende aos filtros. Usuários distintos são identificados por `personId` entre esses acessos. O filtro de curso usa o snapshot acadêmico da sessão. Sessões ativas podem contar como acessos. O tempo é calculado apenas para sessões encerradas com timestamps válidos e corresponde à interseção com as datas e os horários selecionados.
 
-**KPIs:** (1) total de acessos = contagem de sessões iniciadas no período; (2) usuários distintos = cardinalidade de IDs; (3) tempo total de uso = soma de segundos de uso no período; (4) duração média = tempo total de sessões encerradas / número de sessões encerradas elegíveis. **Atenção:** a média da sessão completa não deve dividir horas recortadas por número de sessões inteiras; apresentar “duração média das sessões encerradas iniciadas no período” e usar duração integral dessas sessões, ou renomear como “tempo médio registrado por acesso no intervalo” se usar tempo recortado. Recomenda-se a primeira definição para evitar ambiguidade.
+**KPIs:** total de acessos, usuários distintos, tempo total de utilização e duração média no recorte. A média divide o tempo total recortado pela quantidade de sessões encerradas distintas que contribuíram com duração positiva. Uma sessão iniciada antes do período pode compor o tempo e a média mesmo quando sua entrada está fora da contagem de acessos. Com zero sessões contribuintes, a média é zero.
 
-**Gráficos:** acessos por dia da semana (dia de início), distribuição de acessos por laboratório (contagens e percentuais), horários de maior movimento (horas de uso por faixa, calculadas por interseção), computadores mais utilizados (Top 5 por tempo acumulado, chave laboratório + PC). O gráfico mensal compara meses do intervalo selecionado, com contagem de sessões por mês; exibir quantidade de dias com operação registrada quando necessário para contextualizar diferenças.
+A camada analítica, as consultas e as convenções do calendário estão descritas na [estrutura do Firestore](docs/firestore-structure.md#10-análise-de-utilização--etapa-08a).
+
+**Gráficos:** acessos por dia da semana (dia de início), distribuição de acessos por laboratório (contagens e percentuais), horários de maior movimento (horas de uso por faixa, calculadas por interseção), computadores mais utilizados (Top 5 por tempo acumulado, chave laboratório + PC). A evolução por semana ou mês é apresentada no PDF.
 
 **Percentual de ocupação:** somente se houver denominador válido: `tempo ocupado / tempo potencialmente disponível`, considerando 15 PCs no Delta e 24 no Carnaúba, horários de funcionamento definidos e períodos de manutenção conhecidos. Sem esses dados, usar **horas de uso** e **número de acessos**, não porcentagens fictícias. Evitar percentuais de crescimento sem período comparativo equivalente e dados suficientes.
 
@@ -126,11 +130,31 @@ Botão **Gerar Relatório (PDF)** no Dashboard; respeitar exatamente os filtros 
 
 ## 11. Anotações — mural compartilhado
 
-Página de notas estilo **Notas Autoadesivas do Windows**, com cartões em cores suaves. Criar nota (título, texto, cor); exibir autor e data automáticos; editar/excluir com confirmação; ordenar recentes primeiro. Todas as contas autorizadas visualizam o mesmo mural. Sem respostas, status de resolução, chat, anexos, push ou notificações. Para o MVP, permitir edição/exclusão apenas pelo autor; política pode ser revisada pela coordenação.
+Página de notas estilo **Notas Autoadesivas do Windows**, com cartões em cores suaves. O título e o conteúdo são obrigatórios, após remover espaços nas extremidades, e têm limites de 100 e 2.000 caracteres. A cor padrão é branca. Autor e horários são definidos automaticamente. O mural é compartilhado entre monitores ativos, ordena por data de criação e mantém uma página sincronizada por vez. Apenas o autor edita ou exclui sua nota, e a exclusão requer confirmação.
 
 ## 12. Ajuda
 
-Página estática com FAQ curto: iniciar/encerrar sessão; cadastrar; consultar histórico; manutenção; filtros e PDF; mural. Bloco **Contato e Suporte** com telefone e e-mail oficiais da coordenação, configuráveis e **não inventados**. Links `tel:` e `mailto:` somente quando os contatos reais forem fornecidos. Sem chatbot ou sistema de chamados.
+Página estática na rota protegida `/ajuda`, com manual de utilização e perguntas frequentes em seções expansíveis. O conteúdo abrange primeiros passos, mapas, sessões, manutenção, cadastros, registros, Dashboard, PDF e anotações. A legenda usa o catálogo de estados e a configuração dos mapas. A seção **Sobre o SGMLab** apresenta o contexto do projeto como Trabalho de Conclusão de Curso. Enquanto os contatos institucionais estiverem pendentes, a orientação de suporte é procurar o responsável pelo sistema ou a administração dos laboratórios. O conteúdo é carregado junto à aplicação e a página não consulta o Firestore.
+
+### Validação e aprovação da etapa 11
+
+O responsável aprovou visual e funcionalmente a página de Ajuda. A conferência manual
+confirmou a organização do conteúdo, os painéis expansíveis, a legenda dos estados
+dos computadores, as perguntas frequentes e a seção institucional. A identidade visual
+foi considerada consistente com os demais módulos.
+
+Na validação automatizada, `npm test` aprovou 146 testes e `npm run test:rules`
+aprovou 93 no emulador, totalizando 239. Os testes específicos da Ajuda cobrem a
+navegação, as seções principais, a expansão e o recolhimento, a legenda e o
+carregamento do conteúdo sem consultas próprias ao Firestore.
+
+### Fechamento do escopo funcional
+
+O encerramento da etapa 11 conclui a implementação das funcionalidades previstas
+nas etapas 01 a 11. A partir desse checkpoint, o escopo funcional fica congelado.
+As alterações posteriores se limitam a correções, segurança, estabilidade, desempenho,
+documentação e preparação para publicação. A etapa 12, Revisão final e publicação,
+depende de autorização do responsável.
 
 ## 13. Segurança, privacidade e confiabilidade
 
@@ -145,11 +169,11 @@ Página estática com FAQ curto: iniciar/encerrar sessão; cadastrar; consultar 
 1. Delta tem exatamente 15 PCs em 3×5 e Carnaúba 24 em 4×6; posições não mudam em viewport estreita.
 2. Dois monitores tentando iniciar no mesmo PC: só uma sessão é criada.
 3. PC em manutenção não aceita início; PC ocupado não entra em manutenção.
-4. Encerramento libera PC e grava duração coerente; erro de rede não apresenta sucesso falso.
+4. Encerramento libera o PC e grava o horário de saída no servidor. A duração exibida é coerente com os horários de entrada e saída. Erro de rede não apresenta sucesso falso.
 5. Matrícula duplicada é rejeitada mesmo com envios simultâneos; zeros à esquerda preservados.
 6. VIS é único e imutável; visitante pode ter acessos repetidos.
 7. Cadastro contextual retorna ao PC correto sem iniciar sessão automaticamente.
-8. Registros lista pessoas sem acesso e soma corretamente históricos; busca/ordenação funcionam.
+8. Registros lista pessoas sem acesso e permite busca e ordenação. Os detalhes individuais somam a duração das sessões encerradas e informam quando o histórico excede o limite operacional do cálculo.
 9. Edição não altera sessões passadas; cancelamento com mudanças pede confirmação.
 10. Filtros do Dashboard alteram todas as métricas e o PDF da mesma maneira.
 11. Sessão atravessando meia-noite/mês/turno é recortada corretamente nas horas de uso.
@@ -191,7 +215,7 @@ Cada fase deve entregar código compilável, testes pertinentes, mudanças docum
 - Lista oficial dos cursos da UESPI no campus e opções válidas de período/turno.
 - Horários exatos de manhã/tarde/noite e funcionamento de cada laboratório, para métricas de ocupação.
 - Contato oficial de suporte (telefone/e-mail).
-- Quem provisiona contas de monitores e quem pode editar/excluir recados de terceiros.
+- Quem provisiona contas de monitores.
 - Regras de dados históricos: snapshot de curso/turno no início da sessão; política de retenção e exportação nominal.
 - Firebase Project ID, ambiente de homologação e destino de deploy, sem compartilhar segredos em chat/documentos.
 - Requisitos formais do orientador para relatório e documentação acadêmica.

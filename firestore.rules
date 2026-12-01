@@ -1,0 +1,595 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------------------------------------------------------------------
+    // Autorização: pertencer ao Firebase Authentication não concede acesso.
+    // Somente monitores com monitors/{uid}.active == true operam o SGMLab.
+    // ---------------------------------------------------------------------
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function monitorPath() {
+      return /databases/$(database)/documents/monitors/$(request.auth.uid);
+    }
+
+    function isActiveMonitor() {
+      return signedIn()
+        && exists(monitorPath())
+        && get(monitorPath()).data.active == true;
+    }
+
+    function peoplePath(personId) {
+      return /databases/$(database)/documents/people/$(personId);
+    }
+
+    function personKeyPath(keyId) {
+      return /databases/$(database)/documents/personKeys/$(keyId);
+    }
+
+    function computerPath(computerId) {
+      return /databases/$(database)/documents/computers/$(computerId);
+    }
+
+    function sessionPath(sessionId) {
+      return /databases/$(database)/documents/sessions/$(sessionId);
+    }
+
+    function activePersonPath(personId) {
+      return /databases/$(database)/documents/activePersons/$(personId);
+    }
+
+    function maintenanceEventPath(eventId) {
+      return /databases/$(database)/documents/maintenanceEvents/$(eventId);
+    }
+
+    function counterPath() {
+      return /databases/$(database)/documents/counters/visitorCode;
+    }
+
+    function courseIds() {
+      return [
+        'ciencias-biologicas', 'ciencias-da-computacao', 'ciencias-sociais', 'direito',
+        'enfermagem', 'engenharia-agronomica', 'filosofia', 'historia',
+        'letras-ingles', 'letras-portugues', 'odontologia', 'pedagogia',
+        'tecnologo-sistemas-computacao'
+      ];
+    }
+
+    function shiftIds() {
+      return ['manha', 'tarde', 'noite'];
+    }
+
+    function validText(value, minimum, maximum) {
+      return value is string && value.size() >= minimum && value.size() <= maximum;
+    }
+
+    // Campos de people. Agregados de duração (totalSeconds, durationSeconds) foram
+    // eliminados: a duração é sempre derivada de startedAt/endedAt. O único campo
+    // denormalizado é a projeção do último acesso, alterada exclusivamente na
+    // transação de início de sessão (ver regra de update).
+    function personFields() {
+      return [
+        'type', 'name', 'nameNormalized', 'registration', 'visitorCode', 'course',
+        'academicPeriod', 'courseShift', 'active',
+        'lastAccessAt', 'lastLabId', 'lastPcNumber', 'lastSessionId',
+        'createdAt', 'updatedAt', 'createdBy', 'updatedBy'
+      ];
+    }
+
+    function academicFieldsValid(data) {
+      return data.type != 'student' || (
+        data.registration is string
+        && data.registration.matches('^[0-9]{1,20}$')
+        && data.course in courseIds()
+        && data.academicPeriod is int
+        && data.academicPeriod >= 1
+        && data.academicPeriod <= 10
+        && data.courseShift in shiftIds()
+        && data.visitorCode == null
+      );
+    }
+
+    function visitorFieldsValid(data) {
+      return data.type != 'visitor' || (
+        data.visitorCode is string
+        && data.visitorCode.matches('^VIS-[0-9]{4}$')
+        && data.registration == null
+        && data.course == null
+        && data.academicPeriod == null
+        && data.courseShift == null
+      );
+    }
+
+    function personIdentifierOf(personData) {
+      return personData.get('type', null) == 'student'
+        ? personData.get('registration', null)
+        : personData.get('visitorCode', null);
+    }
+
+    // Código VIS derivado do valor do contador sem parse de inteiro no documento.
+    function visitorCodeFor(value) {
+      return value < 10 ? 'VIS-000' + string(value)
+        : value < 100 ? 'VIS-00' + string(value)
+        : value < 1000 ? 'VIS-0' + string(value)
+        : 'VIS-' + string(value);
+    }
+
+    function computerDocId(labId, number) {
+      return number < 10 ? labId + '_0' + string(number) : labId + '_' + string(number);
+    }
+
+    function canonicalComputer(labId, number) {
+      return (labId == 'delta' && number >= 1 && number <= 15)
+        || (labId == 'carnauba' && number >= 1 && number <= 24);
+    }
+
+    // Identificador auxiliar que vincula atomicamente um evento de manutenção à
+    // transição do computador. É o próprio ID do documento do evento, gerado
+    // pelo SDK e gravado em computers/{id}.lastMaintenanceEventId.
+    function transitionTokenValid(token) {
+      return token is string && token.matches('^[A-Za-z0-9_-]{8,64}$');
+    }
+
+    function personNameOf(personData) {
+      return personData.get('name', null);
+    }
+
+    // O snapshot acadêmico da sessão precisa reproduzir exatamente o cadastro no
+    // momento do início, incluindo tipo, identificador, curso, período e turno.
+    function academicSnapshotValid(data, personData) {
+      return data.personAcademicSnapshot is map
+        && data.personAcademicSnapshot.keys().hasOnly(['type', 'course', 'academicPeriod', 'courseShift'])
+        && data.personAcademicSnapshot.get('type', null) == personData.get('type', null)
+        && data.personAcademicSnapshot.get('course', null) == personData.get('course', null)
+        && data.personAcademicSnapshot.get('academicPeriod', null) == personData.get('academicPeriod', null)
+        && data.personAcademicSnapshot.get('courseShift', null) == personData.get('courseShift', null)
+        && (
+          personData.get('type', null) == 'student'
+            ? data.personAcademicSnapshot.course in courseIds()
+              && data.personAcademicSnapshot.academicPeriod is int
+              && data.personAcademicSnapshot.academicPeriod >= 1
+              && data.personAcademicSnapshot.academicPeriod <= 10
+              && data.personAcademicSnapshot.courseShift in shiftIds()
+            : data.personAcademicSnapshot.course == null
+              && data.personAcademicSnapshot.academicPeriod == null
+              && data.personAcademicSnapshot.courseShift == null
+        );
+    }
+
+    // ---------------------------------------------------------------------
+    // monitors: provisionado apenas por administração confiável (Console).
+    // ---------------------------------------------------------------------
+    match /monitors/{uid} {
+      allow get: if signedIn() && request.auth.uid == uid;
+      allow list, create, update, delete: if false;
+    }
+
+    // ---------------------------------------------------------------------
+    // people: cadastro unificado de alunos e visitantes.
+    // Sem agregados: accessCount e totalSeconds são rejeitados por hasOnly.
+    // ---------------------------------------------------------------------
+    match /people/{personId} {
+      allow read: if isActiveMonitor();
+      allow delete: if false;
+
+      allow create: if isActiveMonitor()
+        && request.resource.data.keys().hasOnly(personFields())
+        && (request.resource.data.type == 'student' || request.resource.data.type == 'visitor')
+        && validText(request.resource.data.name, 3, 120)
+        && validText(request.resource.data.nameNormalized, 3, 240)
+        && academicFieldsValid(request.resource.data)
+        && visitorFieldsValid(request.resource.data)
+        && request.resource.data.active == true
+        && request.resource.data.get('lastAccessAt', null) == null
+        && request.resource.data.get('lastLabId', null) == null
+        && request.resource.data.get('lastPcNumber', null) == null
+        && request.resource.data.get('lastSessionId', null) == null
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.updatedBy == request.auth.uid
+        && (
+          request.resource.data.type == 'student'
+            ? getAfter(personKeyPath('student_' + request.resource.data.registration)).data.personId == personId
+            : getAfter(personKeyPath('visitor_' + request.resource.data.visitorCode)).data.personId == personId
+        );
+
+      // Duas atualizações legítimas:
+      // (A) edição cadastral — a projeção do último acesso não muda;
+      // (B) início de sessão — a projeção aponta para a sessão criada no mesmo
+      //     commit, com startedAt/labId/pcNumber idênticos aos do documento.
+      allow update: if isActiveMonitor()
+        && request.resource.data.keys().hasOnly(personFields())
+        && request.resource.data.type == resource.data.type
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.visitorCode == resource.data.visitorCode
+        && request.resource.data.active == resource.data.active
+        && validText(request.resource.data.name, 3, 120)
+        && validText(request.resource.data.nameNormalized, 3, 240)
+        && academicFieldsValid(request.resource.data)
+        && visitorFieldsValid(request.resource.data)
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.updatedBy == request.auth.uid
+        && (
+          request.resource.data.type == 'student'
+            ? (
+              request.resource.data.registration == resource.data.registration
+                ? getAfter(personKeyPath('student_' + request.resource.data.registration)).data.personId == personId
+                : !existsAfter(personKeyPath('student_' + resource.data.registration))
+                  && getAfter(personKeyPath('student_' + request.resource.data.registration)).data.personId == personId
+            )
+            : true
+        )
+        && (
+          // (A) edição cadastral
+          (
+            request.resource.data.get('lastSessionId', null) == resource.data.get('lastSessionId', null)
+            && request.resource.data.get('lastAccessAt', null) == resource.data.get('lastAccessAt', null)
+            && request.resource.data.get('lastLabId', null) == resource.data.get('lastLabId', null)
+            && request.resource.data.get('lastPcNumber', null) == resource.data.get('lastPcNumber', null)
+          )
+          ||
+          // (B) início de sessão: projeção vinculada à sessão criada agora
+          (
+            request.resource.data.lastSessionId is string
+            && request.resource.data.lastSessionId != resource.data.get('lastSessionId', null)
+            && !exists(sessionPath(request.resource.data.lastSessionId))
+            && existsAfter(sessionPath(request.resource.data.lastSessionId))
+            && getAfter(sessionPath(request.resource.data.lastSessionId)).data.status == 'active'
+            && getAfter(sessionPath(request.resource.data.lastSessionId)).data.personId == personId
+            && getAfter(sessionPath(request.resource.data.lastSessionId)).data.startedAt == request.time
+            && request.resource.data.lastAccessAt == getAfter(sessionPath(request.resource.data.lastSessionId)).data.startedAt
+            && request.resource.data.lastLabId == getAfter(sessionPath(request.resource.data.lastSessionId)).data.labId
+            && request.resource.data.lastPcNumber == getAfter(sessionPath(request.resource.data.lastSessionId)).data.pcNumber
+            && request.resource.data.name == resource.data.name
+            && request.resource.data.nameNormalized == resource.data.nameNormalized
+            && request.resource.data.registration == resource.data.registration
+            && request.resource.data.course == resource.data.course
+            && request.resource.data.academicPeriod == resource.data.academicPeriod
+            && request.resource.data.courseShift == resource.data.courseShift
+          )
+        );
+    }
+
+    // ---------------------------------------------------------------------
+    // personKeys: unicidade transacional de matrícula e código VIS.
+    // ---------------------------------------------------------------------
+    match /personKeys/{keyId} {
+      allow get: if isActiveMonitor();
+      allow list: if false;
+      allow update: if false;
+
+      allow create: if isActiveMonitor()
+        && request.resource.data.keys().hasOnly(['personId', 'kind', 'identifier', 'createdAt'])
+        && request.resource.data.createdAt == request.time
+        && (request.resource.data.kind == 'student' || request.resource.data.kind == 'visitor')
+        && keyId == request.resource.data.kind + '_' + request.resource.data.identifier
+        && existsAfter(peoplePath(request.resource.data.personId))
+        && (
+          request.resource.data.kind == 'student'
+            ? getAfter(peoplePath(request.resource.data.personId)).data.registration == request.resource.data.identifier
+            : request.resource.data.kind == 'visitor'
+              && getAfter(peoplePath(request.resource.data.personId)).data.visitorCode == request.resource.data.identifier
+              && getAfter(peoplePath(request.resource.data.personId)).data.type == 'visitor'
+              // A chave VIS só existe junto com o contador que a gerou.
+              && getAfter(counterPath()).data.get('visitorCode', null) == request.resource.data.identifier
+              && getAfter(counterPath()).data.get('personId', null) == request.resource.data.personId
+        );
+
+      allow delete: if isActiveMonitor()
+        && resource.data.kind == 'student'
+        && keyId == resource.data.kind + '_' + resource.data.identifier
+        && existsAfter(peoplePath(resource.data.personId))
+        && getAfter(peoplePath(resource.data.personId)).data.registration != resource.data.identifier;
+    }
+
+    // ---------------------------------------------------------------------
+    // counters: contador transacional do código VIS.
+    // Sem reduções, sem saltos e sempre vinculado à criação do visitante.
+    // ---------------------------------------------------------------------
+    function visitorBindingValid(personId, code) {
+      return personId is string
+        && existsAfter(personKeyPath('visitor_' + code))
+        && getAfter(personKeyPath('visitor_' + code)).data.personId == personId
+        && existsAfter(peoplePath(personId))
+        && getAfter(peoplePath(personId)).data.type == 'visitor'
+        && getAfter(peoplePath(personId)).data.visitorCode == code
+        && getAfter(peoplePath(personId)).data.visitorCode is string;
+    }
+
+    match /counters/{counterId} {
+      allow get: if isActiveMonitor();
+      allow list: if false;
+      allow delete: if false;
+
+      allow create: if isActiveMonitor()
+        && counterId == 'visitorCode'
+        && request.resource.data.keys().hasOnly(['value', 'visitorCode', 'personId', 'updatedAt'])
+        && request.resource.data.value == 1
+        && request.resource.data.visitorCode == visitorCodeFor(1)
+        && request.resource.data.updatedAt == request.time
+        && visitorBindingValid(request.resource.data.personId, request.resource.data.visitorCode);
+
+      allow update: if isActiveMonitor()
+        && counterId == 'visitorCode'
+        && request.resource.data.keys().hasOnly(['value', 'visitorCode', 'personId', 'updatedAt'])
+        && request.resource.data.value is int
+        && request.resource.data.value == resource.data.value + 1
+        && request.resource.data.value <= 9999
+        && request.resource.data.visitorCode == visitorCodeFor(request.resource.data.value)
+        && request.resource.data.updatedAt == request.time
+        && visitorBindingValid(request.resource.data.personId, request.resource.data.visitorCode);
+    }
+
+    // ---------------------------------------------------------------------
+    // computers: 39 documentos fixos. Transições validadas contra o estado
+    // anterior e posterior; nenhum estado pode pular etapas.
+    // ---------------------------------------------------------------------
+    function sessionStartedByComputer(computerId) {
+      return request.resource.data.activeSessionId is string
+        && !exists(sessionPath(request.resource.data.activeSessionId))
+        && existsAfter(sessionPath(request.resource.data.activeSessionId))
+        && getAfter(sessionPath(request.resource.data.activeSessionId)).data.status == 'active'
+        && getAfter(sessionPath(request.resource.data.activeSessionId)).data.computerId == computerId
+        && getAfter(sessionPath(request.resource.data.activeSessionId)).data.pcNumber == request.resource.data.pcNumber
+        && getAfter(sessionPath(request.resource.data.activeSessionId)).data.labId == request.resource.data.labId
+        && getAfter(sessionPath(request.resource.data.activeSessionId)).data.startedAt == request.time;
+    }
+
+    function maintenanceEventBound(computerId, action) {
+      return request.resource.data.lastMaintenanceEventId is string
+        && transitionTokenValid(request.resource.data.lastMaintenanceEventId)
+        && request.resource.data.lastMaintenanceEventId != resource.data.get('lastMaintenanceEventId', null)
+        && existsAfter(maintenanceEventPath(request.resource.data.lastMaintenanceEventId))
+        && getAfter(maintenanceEventPath(request.resource.data.lastMaintenanceEventId)).data.computerId == computerId
+        && getAfter(maintenanceEventPath(request.resource.data.lastMaintenanceEventId)).data.action == action
+        && getAfter(maintenanceEventPath(request.resource.data.lastMaintenanceEventId)).data.timestamp == request.time
+        && getAfter(maintenanceEventPath(request.resource.data.lastMaintenanceEventId)).data.actorUid == request.auth.uid;
+    }
+
+    match /computers/{computerId} {
+      allow read: if isActiveMonitor();
+      allow create, delete: if false;
+
+      allow update: if isActiveMonitor()
+        && request.resource.data.keys().hasOnly([
+          'labId', 'pcNumber', 'status', 'activeSessionId', 'lastMaintenanceEventId', 'updatedAt', 'updatedBy'
+        ])
+        && request.resource.data.labId == resource.data.labId
+        && request.resource.data.pcNumber == resource.data.pcNumber
+        && canonicalComputer(request.resource.data.labId, request.resource.data.pcNumber)
+        && computerDocId(request.resource.data.labId, request.resource.data.pcNumber) == computerId
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.status != resource.data.status
+        && (
+          // available -> occupied: início de sessão com documento novo
+          (
+            resource.data.status == 'available'
+            && resource.data.get('activeSessionId', null) == null
+            && request.resource.data.status == 'occupied'
+            && request.resource.data.get('lastMaintenanceEventId', null) == resource.data.get('lastMaintenanceEventId', null)
+            && sessionStartedByComputer(computerId)
+          )
+          ||
+          // occupied -> available: somente com a sessão ativa correspondente encerrada
+          (
+            resource.data.status == 'occupied'
+            && resource.data.get('activeSessionId', null) is string
+            && request.resource.data.status == 'available'
+            && request.resource.data.activeSessionId == null
+            && request.resource.data.get('lastMaintenanceEventId', null) == resource.data.get('lastMaintenanceEventId', null)
+            && get(sessionPath(resource.data.activeSessionId)).data.status == 'active'
+            && existsAfter(sessionPath(resource.data.activeSessionId))
+            && getAfter(sessionPath(resource.data.activeSessionId)).data.status == 'closed'
+            && getAfter(sessionPath(resource.data.activeSessionId)).data.endedAt == request.time
+          )
+          ||
+          // available -> maintenance: exige evento de entrada vinculado
+          (
+            resource.data.status == 'available'
+            && resource.data.get('activeSessionId', null) == null
+            && request.resource.data.status == 'maintenance'
+            && request.resource.data.activeSessionId == null
+            && maintenanceEventBound(computerId, 'entered')
+          )
+          ||
+          // maintenance -> available: exige evento de saída vinculado
+          (
+            resource.data.status == 'maintenance'
+            && resource.data.get('activeSessionId', null) == null
+            && request.resource.data.status == 'available'
+            && request.resource.data.activeSessionId == null
+            && maintenanceEventBound(computerId, 'exited')
+          )
+        );
+    }
+
+    // ---------------------------------------------------------------------
+    // sessions: início e encerramento atômicos; histórico imutável.
+    // ---------------------------------------------------------------------
+    function sessionMatchesPerson(session, sessionId) {
+      let person = getAfter(peoplePath(session.personId)).data;
+      return person.active == true
+        && session.personName == personNameOf(person)
+        && session.personIdentifier == personIdentifierOf(person)
+        && academicSnapshotValid(session, person)
+        && person.get('lastSessionId', null) == sessionId
+        && person.get('lastAccessAt', null) == session.startedAt
+        && person.get('lastLabId', null) == session.labId
+        && person.get('lastPcNumber', null) == session.pcNumber;
+    }
+
+    match /sessions/{sessionId} {
+      allow read: if isActiveMonitor();
+      allow delete: if false;
+
+      allow create: if isActiveMonitor()
+        && request.resource.data.keys().hasOnly([
+          'personId', 'personName', 'personIdentifier', 'personAcademicSnapshot',
+          'labId', 'computerId', 'pcNumber', 'status', 'startedAt', 'endedAt',
+          'startedBy', 'endedBy', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.status == 'active'
+        && request.resource.data.startedAt == request.time
+        && request.resource.data.endedAt == null
+        && request.resource.data.endedBy == null
+        && request.resource.data.startedBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.personId is string
+        && existsAfter(peoplePath(request.resource.data.personId))
+        && sessionMatchesPerson(request.resource.data, sessionId)
+        && existsAfter(computerPath(request.resource.data.computerId))
+        && getAfter(computerPath(request.resource.data.computerId)).data.labId == request.resource.data.labId
+        && getAfter(computerPath(request.resource.data.computerId)).data.pcNumber == request.resource.data.pcNumber
+        && getAfter(computerPath(request.resource.data.computerId)).data.status == 'occupied'
+        && getAfter(computerPath(request.resource.data.computerId)).data.activeSessionId == sessionId
+        && existsAfter(activePersonPath(request.resource.data.personId))
+        && getAfter(activePersonPath(request.resource.data.personId)).data.sessionId == sessionId;
+
+      // Sessões encerradas são imutáveis: não há mais escrita de duração.
+      allow update: if isActiveMonitor()
+        && request.resource.data.keys().hasOnly([
+          'personId', 'personName', 'personIdentifier', 'personAcademicSnapshot',
+          'labId', 'computerId', 'pcNumber', 'status', 'startedAt', 'endedAt',
+          'startedBy', 'endedBy', 'createdAt', 'updatedAt'
+        ])
+        && resource.data.status == 'active'
+        && request.resource.data.status == 'closed'
+        && request.resource.data.personId == resource.data.personId
+        && request.resource.data.personName == resource.data.personName
+        && request.resource.data.personIdentifier == resource.data.personIdentifier
+        && request.resource.data.personAcademicSnapshot == resource.data.personAcademicSnapshot
+        && request.resource.data.labId == resource.data.labId
+        && request.resource.data.computerId == resource.data.computerId
+        && request.resource.data.pcNumber == resource.data.pcNumber
+        && request.resource.data.startedAt == resource.data.startedAt
+        && request.resource.data.startedBy == resource.data.startedBy
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.endedAt == request.time
+        && request.resource.data.endedAt > request.resource.data.startedAt
+        && request.resource.data.endedBy == request.auth.uid
+        && request.resource.data.updatedAt == request.time
+        && existsAfter(computerPath(request.resource.data.computerId))
+        && get(computerPath(request.resource.data.computerId)).data.activeSessionId == sessionId
+        && getAfter(computerPath(request.resource.data.computerId)).data.status == 'available'
+        && getAfter(computerPath(request.resource.data.computerId)).data.activeSessionId == null
+        && !existsAfter(activePersonPath(request.resource.data.personId));
+    }
+
+    // ---------------------------------------------------------------------
+    // activePersons: exclusividade de uma sessão ativa por pessoa.
+    // ---------------------------------------------------------------------
+    match /activePersons/{personId} {
+      allow get: if isActiveMonitor();
+      allow list: if false;
+      allow update: if false;
+
+      allow create: if isActiveMonitor()
+        && request.resource.data.keys().hasOnly(['personId', 'sessionId', 'computerId', 'startedAt'])
+        && request.resource.data.personId == personId
+        && request.resource.data.startedAt == request.time
+        && existsAfter(sessionPath(request.resource.data.sessionId))
+        && getAfter(sessionPath(request.resource.data.sessionId)).data.personId == personId
+        && getAfter(sessionPath(request.resource.data.sessionId)).data.status == 'active'
+        && getAfter(sessionPath(request.resource.data.sessionId)).data.computerId == request.resource.data.computerId
+        && existsAfter(computerPath(request.resource.data.computerId))
+        && getAfter(computerPath(request.resource.data.computerId)).data.status == 'occupied'
+        && getAfter(computerPath(request.resource.data.computerId)).data.activeSessionId == request.resource.data.sessionId;
+
+      allow delete: if isActiveMonitor()
+        && resource.data.personId == personId
+        && existsAfter(sessionPath(resource.data.sessionId))
+        && getAfter(sessionPath(resource.data.sessionId)).data.status == 'closed'
+        && getAfter(sessionPath(resource.data.sessionId)).data.endedAt == request.time
+        && existsAfter(computerPath(resource.data.computerId))
+        && getAfter(computerPath(resource.data.computerId)).data.status == 'available'
+        && getAfter(computerPath(resource.data.computerId)).data.activeSessionId == null;
+    }
+
+    // ---------------------------------------------------------------------
+    // maintenanceEvents: cada evento corresponde a uma transição real.
+    // ---------------------------------------------------------------------
+    match /maintenanceEvents/{eventId} {
+      allow read: if isActiveMonitor();
+      allow update, delete: if false;
+
+      allow create: if isActiveMonitor()
+        && request.resource.data.keys().hasOnly(['computerId', 'labId', 'pcNumber', 'action', 'timestamp', 'actorUid'])
+        && transitionTokenValid(eventId)
+        && request.resource.data.timestamp == request.time
+        && request.resource.data.actorUid == request.auth.uid
+        && (request.resource.data.action == 'entered' || request.resource.data.action == 'exited')
+        && existsAfter(computerPath(request.resource.data.computerId))
+        && getAfter(computerPath(request.resource.data.computerId)).data.get('lastMaintenanceEventId', null) == eventId
+        && getAfter(computerPath(request.resource.data.computerId)).data.labId == request.resource.data.labId
+        && getAfter(computerPath(request.resource.data.computerId)).data.pcNumber == request.resource.data.pcNumber
+        && getAfter(computerPath(request.resource.data.computerId)).data.activeSessionId == null
+        && get(computerPath(request.resource.data.computerId)).data.status
+          != getAfter(computerPath(request.resource.data.computerId)).data.status
+        && (
+          request.resource.data.action == 'entered'
+            ? get(computerPath(request.resource.data.computerId)).data.status == 'available'
+              && getAfter(computerPath(request.resource.data.computerId)).data.status == 'maintenance'
+            : get(computerPath(request.resource.data.computerId)).data.status == 'maintenance'
+              && getAfter(computerPath(request.resource.data.computerId)).data.status == 'available'
+        );
+    }
+
+    // ---------------------------------------------------------------------
+    // notes: mural compartilhado com escrita e exclusão pelo autor.
+    // ---------------------------------------------------------------------
+    match /notes/{noteId} {
+      function noteText(value, lengthPattern) {
+        return value is string
+          && value.matches(lengthPattern)
+          && value.matches('(?s)[^\\s\\p{Z}\\x{FEFF}\\x{000B}](?:.*[^\\s\\p{Z}\\x{FEFF}\\x{000B}])?');
+      }
+
+      function validNote(data) {
+        let fields = ['title', 'body', 'color', 'authorUid', 'authorDisplayName', 'createdAt', 'updatedAt'];
+        return data.keys().hasAll(fields) && data.keys().hasOnly(fields)
+          && noteText(data.title, '(?s).{1,100}')
+          && noteText(data.body, '(?s).{1,1000}.{0,1000}')
+          && data.color in ['white', 'yellow', 'blue', 'green', 'lilac', 'pink']
+          && data.authorUid is string
+          && data.authorDisplayName is string
+          && data.createdAt is timestamp
+          && data.updatedAt is timestamp;
+      }
+
+      allow get: if isActiveMonitor();
+      allow list: if isActiveMonitor()
+        && request.query.limit > 0 && request.query.limit <= 21;
+
+      allow create: if isActiveMonitor()
+        && validNote(request.resource.data)
+        && request.resource.data.authorUid == request.auth.uid
+        && request.resource.data.authorDisplayName == get(monitorPath()).data.name
+        && request.resource.data.authorDisplayName.matches('(?s).*[^\\s\\p{Z}\\x{FEFF}\\x{000B}].*')
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+
+      allow update: if isActiveMonitor()
+        && resource.data.authorUid == request.auth.uid
+        && validNote(request.resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'body', 'color', 'updatedAt'])
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.updatedAt > resource.data.updatedAt;
+
+      allow delete: if isActiveMonitor() && resource.data.authorUid == request.auth.uid;
+    }
+
+    // ---------------------------------------------------------------------
+    // Qualquer coleção não prevista permanece bloqueada.
+    // ---------------------------------------------------------------------
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
